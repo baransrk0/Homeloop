@@ -1,0 +1,234 @@
+# Extended demo home, built from the vocabulary in
+# "Claude outputs/smart_home_entities.gbnf".
+#
+# Same layout as demo-home.yaml: one entity per device, id = <domain>.<name>.
+# The 5 entities of demo-home.yaml are kept unchanged (marked "demo-home").
+# Grouped by room. The comment after each id gives:
+#   <gbnf value> . <Turkish name>
+#
+# Domains (Home Assistant style):
+#   light, switch, lock, climate        same as demo-home
+#   fan, cover, valve, siren, camera,
+#   media_player, select                new controllable domains
+#   sensor (numeric), binary_sensor (on/off)   read-only, for status and triggers
+#
+# Keys beyond demo-home.yaml (named after Home Assistant attributes):
+#   color_modes   lights: [onoff] = on/off only, [rgb] = colour.
+#                 Lights without it are dimmable (brightness_pct 1-100, as in demo-home).
+#   preset_modes  fan speeds
+#   position      blind position in %
+#   options       choices for a select entity
+#   unit          unit of a sensor value
+# The grammar generator only handles what demo-home.yaml uses, so new domains
+# and keys need generator support before they show up in a grammar.
+
+home: demo-home-extended
+entities:
+
+  # == Living room (salon) ====================================================
+  - id: light.living_room            # dimmable_light . kisilabilir isik  (demo-home)
+    name: Living room light
+  - id: light.living_room_strip      # rgb_led_strip . RGB serit LED
+    name: Living room RGB strip
+    color_modes: [rgb]
+  - id: climate.living_room          # air_conditioner . klima
+    name: Living room air conditioner
+    temperature: {min: 16, max: 30}
+    hvac_modes: ["off", cool, heat, dry, fan_only, auto]
+  - id: cover.living_room_window     # window . pencere
+    name: Living room window
+  - id: cover.living_room_blind      # blind . panjur
+    name: Living room blind
+    position: {min: 0, max: 100}
+  - id: media_player.living_room_tv  # tv . televizyon
+    name: Living room TV
+  - id: media_player.home_cinema     # home_cinema . ev sinemasi
+    name: Home cinema
+  - id: switch.living_room_plug      # smart_plug . akilli priz
+    name: Living room smart plug
+  - id: sensor.living_room_temperature   # temperature . sicaklik (DHT22)
+    name: Living room temperature
+    unit: "°C"
+  - id: sensor.living_room_humidity      # humidity . nem
+    name: Living room humidity
+    unit: "%"
+  - id: sensor.living_room_illuminance   # light_level . isik / LDR
+    name: Living room light level
+    unit: "lx"
+  - id: sensor.living_room_co2           # air_quality . hava kalitesi (MQ-135)
+    name: Living room CO2
+    unit: "ppm"
+  - id: binary_sensor.living_room_motion # motion . hareket (PIR)
+    name: Living room motion
+  - id: binary_sensor.couch_pressure     # pressure_mat . koltuk basinc sensoru
+    name: Couch occupied
+
+  # == Kitchen (mutfak) =======================================================
+  - id: light.kitchen                # light . lamba  (demo-home)
+    name: Kitchen light
+  - id: light.kitchen_warning        # warning_led . kirmizi uyari lambasi
+    name: Kitchen gas warning LED
+    color_modes: [onoff]
+  - id: valve.kitchen_gas            # gas_valve . dogalgaz vanasi
+    name: Kitchen gas valve
+  - id: switch.oven                  # oven . firin  (demo-home)
+    name: Oven plug
+  - id: switch.dishwasher            # dishwasher . bulasik makinesi
+    name: Dishwasher
+  - id: binary_sensor.refrigerator_door  # refrigerator + door_contact . buzdolabi kapisi
+    name: Refrigerator door
+  - id: binary_sensor.kitchen_gas        # gas . gaz kacagi (MQ-2 / MQ-6)
+    name: Kitchen gas leak
+  - id: binary_sensor.kitchen_flame      # flame . alev / yangin
+    name: Kitchen flame
+  - id: binary_sensor.kitchen_presence   # presence . varlik (sonar)
+    name: Kitchen presence
+  - id: binary_sensor.kitchen_chair      # proximity . yakinlik (sandalye)
+    name: Kitchen chair in use
+
+  # == Bedroom (yatak odasi) ==================================================
+  - id: light.bedroom                # dimmable_light . kisilabilir isik
+    name: Bedroom light
+  - id: climate.bedroom              # heater . isitici  (demo-home)
+    name: Bedroom thermostat
+    temperature: {min: 5, max: 35}
+    hvac_modes: ["off", heat]  # quoted: YAML reads bare off as false
+  - id: fan.bedroom                  # fan . vantilator
+    name: Bedroom fan
+    preset_modes: [low, medium, high]
+  - id: cover.bedroom_blind          # blind . panjur
+    name: Bedroom blind
+    position: {min: 0, max: 100}
+  - id: sensor.bedroom_temperature       # temperature . sicaklik
+    name: Bedroom temperature
+    unit: "°C"
+  - id: sensor.bedroom_sound_level       # sound . ses seviyesi
+    name: Bedroom sound level
+    unit: "dB"
+  - id: binary_sensor.bedroom_motion     # motion . hareket (PIR)
+    name: Bedroom motion
+  - id: binary_sensor.bed_pressure       # pressure_mat . yatak basinc sensoru
+    name: Bed occupied
+  - id: binary_sensor.panic_button       # panic_button . panik butonu
+    name: Bedside panic button
+
+  # == Kids room (cocuk odasi) ================================================
+  - id: light.kids_room              # light . lamba
+    name: Kids room light
+  - id: switch.kids_room_plug        # smart_plug . akilli priz
+    name: Kids room smart plug
+  - id: sensor.kids_room_temperature     # temperature . sicaklik
+    name: Kids room temperature
+    unit: "°C"
+
+  # == Bathroom (banyo) =======================================================
+  - id: light.bathroom               # light . lamba
+    name: Bathroom light
+  - id: fan.bathroom                 # fan . aspirator  (on/off only)
+    name: Bathroom exhaust fan
+  - id: switch.washing_machine       # washing_machine . camasir makinesi
+    name: Washing machine
+  - id: sensor.bathroom_humidity         # humidity . nem
+    name: Bathroom humidity
+    unit: "%"
+  - id: binary_sensor.bathroom_motion    # motion . hareket
+    name: Bathroom motion
+  - id: binary_sensor.bathroom_tap       # proximity . yakinlik (musluk)
+    name: Bathroom tap in use
+
+  # == Toilet (tuvalet / WC) ==================================================
+  - id: light.toilet                 # light . lamba
+    name: Toilet light
+  - id: binary_sensor.toilet_door        # door_contact . kapi acik/kapali
+    name: Toilet door
+
+  # == Hallway (koridor / antre) ==============================================
+  - id: light.hallway                # light . lamba
+    name: Hallway light
+  - id: switch.hallway_relay         # relay . role / akilli anahtar
+    name: Hallway smart relay
+  - id: binary_sensor.hallway_motion     # motion . hareket (PIR)
+    name: Hallway motion
+
+  # == Entrance (giris / dis kapi) ============================================
+  - id: lock.front_door              # door_lock . akilli kapi kilidi  (demo-home)
+    name: Front door
+  - id: cover.front_door_opener      # front_door . servo motorlu dis kapi
+    name: Front door opener
+  - id: cover.entrance_ramp          # ramp . rampaya donusen merdiven
+    name: Entrance stair ramp
+  - id: light.entrance_door          # door_light . kapi aydinlatmasi
+    name: Entrance door light
+    color_modes: [onoff]
+  - id: camera.entrance              # camera . guvenlik kamerasi
+    name: Entrance camera
+  - id: sensor.entrance_rfid             # rfid . RFID kart okuyucu  (value: last card id)
+    name: Entrance RFID reader
+  - id: binary_sensor.front_door_contact # door_contact . kapi acik/kapali (reed)
+    name: Front door open
+  - id: binary_sensor.entrance_motion    # motion . hareket (PIR)
+    name: Entrance motion
+
+  # == Balcony (balkon) =======================================================
+  - id: light.balcony                # light . lamba
+    name: Balcony light
+  - id: switch.dryer                 # dryer . kurutma makinesi
+    name: Dryer
+  - id: binary_sensor.balcony_door       # door_contact . kapi acik/kapali
+    name: Balcony door
+
+  # == Garden (bahce) =========================================================
+  - id: light.garden                 # garden_light . bahce aydinlatmasi
+    name: Garden light
+    color_modes: [onoff]
+  - id: switch.garden_pump           # water_pump . sulama pompasi
+    name: Garden irrigation pump
+  - id: camera.garden                # camera . guvenlik kamerasi
+    name: Garden camera
+  - id: sensor.garden_soil_moisture      # soil_moisture . toprak nemi
+    name: Garden soil moisture
+    unit: "%"
+  - id: sensor.garden_illuminance        # light_level . isik / LDR
+    name: Garden light level
+    unit: "lx"
+  - id: binary_sensor.garden_rain        # rain . yagmur
+    name: Garden rain
+
+  # == Whole house (tum ev, room "all") =======================================
+  - id: climate.combi_boiler         # combi_boiler . kombi / kalorifer
+    name: Combi boiler
+    temperature: {min: 5, max: 30}
+    hvac_modes: ["off", heat]
+  - id: media_player.music_system    # music_system . muzik sistemi
+    name: Music system
+  - id: siren.home                   # siren . alarm sireni / buzzer
+    name: Alarm siren
+  - id: switch.main_power            # main_power . ana elektrik kesme rolesi
+    name: Main power cut-off          # cuts power to the whole house; leave it to the risk gate
+  - id: select.home_mode             # mode . ev modu
+    name: Home mode
+    options: [auto, manual, security, holiday, night, emergency, seasonal, fail_safe]
+  - id: sensor.resident_heart_rate       # heart_rate . nabiz (wearable)
+    name: Resident heart rate
+    unit: "bpm"
+  # Energy meter (PZEM-004T): energy_meter . enerji olcer
+  - id: sensor.mains_voltage
+    name: Mains voltage
+    unit: "V"
+  - id: sensor.mains_current
+    name: Mains current
+    unit: "A"
+  - id: sensor.mains_power
+    name: Mains power
+    unit: "W"
+  - id: sensor.mains_energy
+    name: Energy used
+    unit: "kWh"
+  - id: sensor.mains_power_factor
+    name: Power factor
+  - id: sensor.mains_frequency
+    name: Mains frequency
+    unit: "Hz"
+  - id: sensor.energy_cost
+    name: Energy cost
+    unit: "TRY"

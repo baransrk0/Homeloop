@@ -1,0 +1,15 @@
+# Small home used in the advisor file (Appendix B).
+home: demo-home
+entities:
+  - id: light.kitchen
+    name: Kitchen light
+  - id: light.living_room
+    name: Living room light
+  - id: lock.front_door
+    name: Front door
+  - id: climate.bedroom
+    name: Bedroom thermostat
+    temperature: {min: 5, max: 35}
+    hvac_modes: ["off", heat]  # quoted: YAML reads bare off as false
+  - id: switch.oven
+    name: Oven plug
