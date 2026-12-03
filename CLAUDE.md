@@ -14,6 +14,8 @@ home's device registry (constrained decoding). The README (Turkish) explains the
 4. **Executor**: runs actions, then **reads the new state back from the devices**.
 
 Never move a semantic or policy rule into the grammar. See "Design decisions".
+The demo adds a **request check** before step 1 (`demo/check.py`): it narrows the grammar per request
+(the per-turn grammar from "Design decisions"). Its rules are policy and live in that file, not in the generator.
 
 ## Files
 
@@ -32,7 +34,10 @@ Never move a semantic or policy rule into the grammar. See "Design decisions".
 | `demo/prompt.py` | Prompt: rules + device list from the YAML (system), few-shot examples, query |
 | `demo/llama_server.py` | Starts llama-server / sends `/v1/chat/completions` with the `grammar` field (stdlib only) |
 | `demo/score.py` | Scores a reply against the expected output: kind, op, entity, exact |
-| `demo/cases.jsonl` | Batch test cases: `{"query": ..., "expected": {...}}`, one per line |
+| `demo/check.py` | Request check: narrows the grammar per request from device/room/action words (pure logic) |
+| `homes/lexicon.yaml` | Words for the check: rooms, device kinds (with `is:` parents), verbs, unknown devices/rooms. TR + EN |
+| `demo/cases.jsonl` | Batch test cases: `{"query": ..., "expected": {...}}`, one per line (35) |
+| `tests/test_check.py` | Golden table for the check + "every case's expected answer is still allowed" (pytest, no model) |
 
 Model weights (`*.gguf`, `models/`) and `.venv/` are gitignored. `start.sh` downloads
 the default model `models/Qwen3-1.7B-Q4_K_M.gguf` (ggml-org/Qwen3-1.7B-GGUF on Hugging Face) and checks its
@@ -46,6 +51,9 @@ python3 tools/grammar_gen.py homes/demo-home-extended.yaml > grammars/demo-home-
 
 # Regression: v2 must reproduce v1 for demo-home (everything except the header line)
 diff <(tail -n +2 grammars/demo-home.gbnf) <(python3 tools/grammar_gen.py homes/demo-home.yaml | tail -n +2)
+
+# Check tests (no model)
+.venv/bin/python -m pip install -r requirements-dev.txt && .venv/bin/python -m pytest tests/
 
 # Example check (needs ornekler/ copied to the repo root)
 python3 tools/dogrula.py
@@ -99,6 +107,8 @@ v2 additions over v1 (pipeline code must handle them): the new domains above, li
 
 - One entity per device, `id: <domain>.<object_id>`, `name:` English display name, `name_tr:` Turkish display name
   (used in the demo prompt; the generator ignores it). Comments carry the gbnf value.
+- `kind:` (the gbnf value, e.g. `blind`) and `room:` (room id, `all` = whole house) on every entity; the request
+  check needs them and fails at startup if a kind or room is missing from `homes/lexicon.yaml`.
 - Optional keys: `temperature: {min, max}` and `hvac_modes` (climate), `color_modes: [rgb]` or `[onoff]`
   (lights; none = dimmable), `preset_modes` (fan), `position: {min, max}` (cover), `options` (select), `unit` (sensor).
 - Quote `"off"` in lists; YAML reads bare `off` as false.
@@ -146,13 +156,26 @@ v2 additions over v1 (pipeline code must handle them): the new domains above, li
   example or a test case's expected output is outside the grammar, or if the model / llama-server is missing.
 - Few-shot examples in `demo/prompt.py` must not reuse the devices + phrasings of `demo/cases.jsonl`,
   otherwise the score measures copying. Don't tune the prompt against the test cases.
-- `--no-grammar` decodes unconstrained for comparison; replies are still checked against the grammar.
-- First baseline (2026-12-04, Qwen2.5-1.5B-Instruct Q4_K_M, 31 cases): few-shot exact 21/31, zero-shot 13/31,
-  few-shot without grammar 17/31 (7 replies invalid). It never chose clarify or reject (kind 28/31 in every mode).
+- `--no-grammar` decodes unconstrained for comparison (implies `--no-check`); replies are still checked against
+  the home grammar. `--no-check` decodes with the full home grammar.
+- Requests send `chat_template_kwargs: {enable_thinking: false}` (Qwen3-style templates answer without <think>;
+  others ignore it).
+- Request check rules: unknown device/room, sensor-only device, or device not in the named room → reject
+  unsupported_device; nothing from the home → reject out_of_scope; one singular device word, no room, exactly two
+  devices of one domain → clarify; else narrow actions to the matching devices (sensors, clarify, reject stay).
+  A room word attaches to the nearest device word before it, else after it, never across another device word.
+- Results (2026-12-04, 35 cases, few-shot, exact with check / without): Qwen3-1.7B 33/24 (default),
+  Qwen2.5-1.5B 31/21, Qwen3.5-2B 30/28. Without check on the first 31 cases: Llama-3.2-1B 10, Gemma-3-1B 3,
+  LFM2-1.2B 3, Qwen2.5-0.5B 3, Kumru-2B 2 (setup verified; it rejects almost everything with this English prompt).
+  The check was written with the test cases in view: new cases written by others are needed for a fair number.
 
 ## Open items
 
-- Generator support for a state snapshot / room filter (per-turn grammar) is not built yet.
+- Per-turn grammar: the room/device filter exists as the demo's request check (lexicon-based); a state snapshot
+  (drop unavailable devices) is not built yet.
+- Request check limits: indirect requests ("çok karanlık") get forced to out_of_scope; a request with one unknown
+  device is rejected whole; a singular word matching more than two devices ("ışığı kapat", 12 lights) is not
+  forced to clarify; English coverage is thin. Grow `homes/lexicon.yaml` and the golden table together.
 - No `query` kind yet for questions like "kapı kilitli mi?".
 - `numeric_state` allows every sensor, including the non-numeric `sensor.entrance_rfid`; the semantic check must catch it.
 - Temperatures are integers only.

@@ -3,7 +3,7 @@
 # model (1.3 GB, checksum verified). Every run: starts demo/cli.py with the options you give it.
 #
 #   ./start.sh                              # interactive demo
-#   ./start.sh --batch demo/cases.jsonl     # score the 31 test cases
+#   ./start.sh --batch demo/cases.jsonl     # score the 35 test cases
 #   ./start.sh --help                       # all demo options
 #
 # macOS and Linux (on Windows use WSL). Needs python3 3.10+, curl and llama.cpp's llama-server.

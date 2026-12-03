@@ -29,3 +29,7 @@
 {"query":"Panjuru kapat","expected":{"kind":"clarify","options":["cover.living_room_blind","cover.bedroom_blind"]}}
 {"query":"Mutfaktaki kahve makinesini aç","expected":{"kind":"reject","reason":"unsupported_device"}}
 {"query":"Yarın hava nasıl olacak?","expected":{"kind":"reject","reason":"out_of_scope"}}
+{"query":"Salondaki buzdolabını kapat","expected":{"kind":"reject","reason":"unsupported_device"}}
+{"query":"Close the refrigerator in the living room","expected":{"kind":"reject","reason":"unsupported_device"}}
+{"query":"Close the refrigerator","expected":{"kind":"reject","reason":"unsupported_device"}}
+{"query":"Turn off the oven in the living room","expected":{"kind":"reject","reason":"unsupported_device"}}

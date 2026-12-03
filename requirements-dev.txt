@@ -1,0 +1,4 @@
+-r requirements.txt
+
+# Tests (python -m pytest)
+pytest>=8

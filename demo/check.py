@@ -1,0 +1,223 @@
+"""Request check: narrows the grammar to what the request can mean, before the model decodes.
+
+The full grammar allows every device of the home for every request, so "salondaki buzdolabını
+kapat" can still come out as switch.oven: valid, but wrong. This check finds the device, room and
+action words in the request (homes/lexicon.yaml) and builds a grammar for this request only:
+
+- a device or room that is not in the home, a device that cannot be switched (a sensor), or a
+  device that is not in the named room                       -> only reject (unsupported_device)
+- nothing from the home at all                               -> only reject (out_of_scope)
+- one device word that fits exactly two devices, no room      -> only clarify between them
+- otherwise                                                  -> only the devices that fit; sensors
+  stay (automation triggers), clarify and reject stay
+
+Pure logic, no I/O beyond reading the lexicon. The model still writes the output; when only one
+output is left, the grammar forces it. The decision rules here are policy: change them here, not
+in the grammar generator.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from grammar_gen import domain_of, generate, lit
+
+READ_ONLY = ("sensor", "binary_sensor")
+WHOLE_HOUSE = "all"
+_FOLD = str.maketrans({"ı": "i", "ğ": "g", "ü": "u", "ş": "s", "ö": "o", "ç": "c", "â": "a", "î": "i", "û": "u"})
+_QUANTIFIERS = ("tum", "butun", "hepsi", "all", "every", "both", "ikisi")
+
+
+def tr_lower(text: str) -> str:
+    return text.replace("I", "ı").replace("İ", "i").lower()
+
+
+def fold(text: str) -> str:
+    """Lower-case the Turkish way, then drop Turkish letters and apostrophes: "Işığı" -> "isigi"."""
+    text = tr_lower(text).translate(_FOLD)
+    return re.sub(r"['’`]", "", text)
+
+
+def tokenize(text: str) -> list[str]:
+    return re.findall(r"\w+(?:['’]\w+)*", text)
+
+
+@dataclass(frozen=True)
+class Word:
+    stems: tuple[str, ...]   # folded; each matches the start of one request word
+    exact: bool              # trailing $ in the lexicon: whole words only
+    category: str            # room | kind | verb | unknown_device | unknown_room
+    target: str              # room id, kind or verb name ("" for unknown_*)
+
+
+@dataclass
+class Mention:
+    word: Word
+    text: str                # the request's own words
+    start: int               # token index
+    plural: bool
+
+    @property
+    def category(self) -> str:
+        return self.word.category
+
+
+@dataclass
+class Plan:
+    grammar: str                       # GBNF for this request
+    decision: str                      # narrowed | reject | clarify | out_of_scope
+    reason: str                        # one line for the user
+    candidates: list[str] = field(default_factory=list)   # action entities the grammar allows
+    mentions: list[Mention] = field(default_factory=list)
+
+
+class Checker:
+    def __init__(self, registry: dict, lexicon: dict) -> None:
+        self.registry = registry
+        self.entities: list[dict] = registry["entities"]
+        self.parents: dict[str, str | None] = {k: (v or {}).get("is") for k, v in lexicon["kinds"].items()}
+        self.verb_kinds: dict[str, list[str]] = {k: v["kinds"] for k, v in lexicon.get("verbs", {}).items()}
+        self._validate(lexicon)
+        self.words = self._words(lexicon)
+
+    # ------------------------------------------------------------ setup
+    def _validate(self, lexicon: dict) -> None:
+        problems = []
+        rooms = set(lexicon["rooms"]) | {WHOLE_HOUSE}
+        for kind, parent in self.parents.items():
+            if parent is not None and parent not in self.parents:
+                problems.append(f"lexicon kind {kind}: unknown parent {parent!r}")
+        for verb, kinds in self.verb_kinds.items():
+            problems += [f"lexicon verb {verb}: unknown kind {k!r}" for k in kinds if k not in self.parents]
+        for e in self.entities:
+            if e.get("kind") not in self.parents:
+                problems.append(f"{e['id']}: kind {e.get('kind')!r} is not in the lexicon")
+            if e.get("room") not in rooms:
+                problems.append(f"{e['id']}: room {e.get('room')!r} is not in the lexicon")
+        if problems:
+            raise ValueError("\n  ".join(["registry and lexicon do not match:"] + problems))
+
+    @staticmethod
+    def _words(lexicon: dict) -> list[Word]:
+        def make(raw: str, category: str, target: str) -> Word:
+            exact = raw.endswith("$")
+            return Word(tuple(fold(raw.rstrip("$")).split()), exact, category, target)
+
+        words = [make(w, "room", room) for room, ws in lexicon["rooms"].items() for w in ws]
+        words += [make(w, "kind", kind) for kind, spec in lexicon["kinds"].items()
+                  for w in (spec or {}).get("words", [])]
+        words += [make(w, "verb", verb) for verb, spec in lexicon.get("verbs", {}).items() for w in spec["words"]]
+        words += [make(w, "unknown_device", "") for w in lexicon.get("unknown_devices", [])]
+        words += [make(w, "unknown_room", "") for w in lexicon.get("unknown_rooms", [])]
+        return words
+
+    # ------------------------------------------------------------ finding words
+    def find(self, query: str) -> list[Mention]:
+        raw = tokenize(query)
+        tokens = [fold(t) for t in raw]
+        quantified = any(t.startswith(_QUANTIFIERS) for t in tokens)
+        mentions, i = [], 0
+        while i < len(tokens):
+            best, best_score = None, (0, 0)
+            for w in self.words:
+                n = len(w.stems)
+                if i + n > len(tokens):
+                    continue
+                window = tokens[i:i + n]
+                ok = window == list(w.stems) if w.exact else all(t.startswith(s) for t, s in zip(window, w.stems))
+                score = (n, sum(map(len, w.stems)))
+                if ok and score > best_score:
+                    best, best_score = w, score
+            if best is None:
+                i += 1
+                continue
+            n = len(best.stems)
+            rest = tokens[i + n - 1][len(best.stems[-1]):]
+            plural = quantified or rest.startswith(("lar", "ler")) or rest in ("s", "es")
+            mentions.append(Mention(best, tr_lower(" ".join(raw[i:i + n])), i, plural))
+            i += n
+        return mentions
+
+    @staticmethod
+    def room_of(m: Mention, mentions: list[Mention]) -> Mention | None:
+        """The room a device word belongs to: the nearest room word before it ("salondaki buzdolabı"),
+        else after it ("the oven in the living room"), never across another device word."""
+        k = mentions.index(m)
+        for direction in (range(k - 1, -1, -1), range(k + 1, len(mentions))):
+            for j in direction:
+                other = mentions[j]
+                if other.category in ("room", "unknown_room"):
+                    return other
+                if other.category in ("kind", "verb", "unknown_device"):
+                    break
+        return None
+
+    # ------------------------------------------------------------ deciding
+    def is_kind(self, kind: str, wanted: str) -> bool:
+        while kind is not None:
+            if kind == wanted:
+                return True
+            kind = self.parents.get(kind)
+        return False
+
+    def _in_room(self, entity: dict, room: Mention | None) -> bool:
+        return room is None or entity["room"] in (room.word.target, WHOLE_HOUSE)
+
+    def plan(self, query: str) -> Plan:
+        mentions = self.find(query)
+        unknown = [m for m in mentions if m.category in ("unknown_device", "unknown_room")]
+        if unknown:
+            return self._reject("unsupported_device", f'"{unknown[0].text}" is not in this home', mentions)
+        devices = [m for m in mentions if m.category == "kind"]
+        verbs = [m for m in mentions if m.category == "verb"]
+        rooms = [m for m in mentions if m.category == "room"]
+        if not (devices or verbs or rooms):
+            return self._reject("out_of_scope", "no device, room or action of this home in the request",
+                                mentions, decision="out_of_scope")
+
+        allowed: list[dict] = []
+        if devices:
+            for d in devices:
+                room = self.room_of(d, mentions)
+                fits = [e for e in self.entities if self.is_kind(e["kind"], d.word.target) and self._in_room(e, room)]
+                if not fits:
+                    where = f" in the {room.word.target} (\"{room.text}\")" if room else ""
+                    return self._reject("unsupported_device",
+                                        f"no {d.word.target} (\"{d.text}\"){where} in this home", mentions)
+                allowed += [e for e in fits if domain_of(e["id"]) not in READ_ONLY]
+            if not allowed:
+                names = ", ".join(f"{d.word.target} (\"{d.text}\")" for d in devices)
+                return self._reject("unsupported_device", f"{names}: only a sensor here, nothing to switch", mentions)
+        elif verbs:
+            for v in verbs:
+                room = self.room_of(v, mentions)
+                allowed += [e for e in self.entities if domain_of(e["id"]) not in READ_ONLY and self._in_room(e, room)
+                            and any(self.is_kind(e["kind"], k) for k in self.verb_kinds[v.word.target])]
+            if not allowed:
+                return self._reject("unsupported_device", f"nothing in this home for {verbs[0].text}", mentions)
+        else:  # rooms only: that room's own devices, not the whole-house ones
+            ids = {r.word.target for r in rooms}
+            allowed = [e for e in self.entities if domain_of(e["id"]) not in READ_ONLY and e["room"] in ids]
+            if not allowed:
+                return self._reject("unsupported_device", f"nothing to control in {rooms[0].text}", mentions)
+
+        seen: set[str] = set()
+        allowed = [e for e in allowed if not (e["id"] in seen or seen.add(e["id"]))]
+        ids = [e["id"] for e in allowed]
+        single = devices[0] if len(devices) == 1 else None
+        if (single and not single.plural and self.room_of(single, mentions) is None
+                and len(ids) == 2 and domain_of(ids[0]) == domain_of(ids[1])):
+            output = '{"kind":"clarify","options":["' + '","'.join(ids) + '"]}'
+            return Plan(f"root ::= {lit(output)}\n", "clarify",
+                        f'"{single.text}" fits 2 devices and no room is given', ids, mentions)
+
+        narrowed = dict(self.registry, entities=allowed + [e for e in self.entities
+                                                           if domain_of(e["id"]) in READ_ONLY])
+        shown = ", ".join(ids[:4]) + (f", … ({len(ids)} in all)" if len(ids) > 4 else "")
+        found = " · ".join(f"{m.text}→{m.word.target}" for m in mentions)
+        return Plan(generate(narrowed), "narrowed", f"{found} ⇒ only {shown}", ids, mentions)
+
+    @staticmethod
+    def _reject(reason: str, why: str, mentions: list[Mention], decision: str = "reject") -> Plan:
+        output = '{"kind":"reject","reason":"' + reason + '"}'
+        return Plan(f"root ::= {lit(output)}\n", decision, f"{why} ⇒ reject ({reason})", [], mentions)

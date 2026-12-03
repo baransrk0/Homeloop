@@ -6,10 +6,14 @@ Run from the repo root (needs llama.cpp's llama-server on PATH and PyYAML):
     python3 demo/cli.py                                    # interactive
     python3 demo/cli.py --batch demo/cases.jsonl           # score the test cases
     python3 demo/cli.py --batch demo/cases.jsonl --zero-shot --out zero-shot.json
+    python3 demo/cli.py --batch demo/cases.jsonl --no-check   # model + full grammar only
     python3 demo/cli.py --server http://127.0.0.1:8080     # reuse a running llama-server
     python3 demo/cli.py --show-prompt                      # print the prompt and exit
 
 Model: --model, else $HOMELOOP_MODEL, else models/Qwen3-1.7B-Q4_K_M.gguf.
+
+Each request first goes through the request check (demo/check.py), which narrows the grammar
+to the devices the request can mean; --no-check decodes with the full home grammar.
 """
 from __future__ import annotations
 
@@ -27,6 +31,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import yaml  # noqa: E402
 
+from check import Checker, Plan  # noqa: E402
 from gbnf_testkit import Grammar, GbnfSyntaxError, matches, parse_gbnf  # noqa: E402
 from grammar_gen import generate  # noqa: E402
 from llama_server import Client, Completion, LocalServer, ServerError  # noqa: E402
@@ -36,6 +41,7 @@ from score import Score, score, summarize  # noqa: E402
 DEFAULT_MODEL = ROOT / "models" / "Qwen3-1.7B-Q4_K_M.gguf"
 DEFAULT_HOME = ROOT / "homes" / "demo-home-extended.yaml"
 DEFAULT_GRAMMAR = ROOT / "grammars" / "demo-home-extended.gbnf"
+DEFAULT_LEXICON = ROOT / "homes" / "lexicon.yaml"
 
 
 @dataclass
@@ -44,14 +50,16 @@ class Setup:
     grammar_text: str
     grammar: Grammar
     names: dict[str, str]   # entity id -> display name
+    checker: Checker | None
 
 
 @dataclass
 class Result:
     text: str
     output: dict | None     # parsed reply; None if it is not a JSON object
-    grammar_ok: bool        # the reply is a full sentence of the grammar
+    grammar_ok: bool        # the reply is allowed by the full home grammar
     completion: Completion
+    plan: Plan | None       # what the request check decided; None with --no-check
 
 
 def fail(message: str) -> None:
@@ -85,7 +93,15 @@ def load_setup(args: argparse.Namespace) -> Setup:
         if not matches(grammar, compact(output)):
             fail(f"few-shot example not allowed by the grammar: {query!r} -> {compact(output)}")
     names = {e["id"]: display_name(e) for e in registry["entities"]}
-    return Setup(registry, grammar_text, grammar, names)
+    checker = None
+    if not args.no_check:
+        if not args.lexicon.is_file():
+            fail(f"file not found: {args.lexicon}")
+        try:
+            checker = Checker(registry, yaml.safe_load(args.lexicon.read_text(encoding="utf-8")))
+        except ValueError as e:
+            fail(f"{e}\n  (fix {rel(args.home)} or {rel(args.lexicon)}, or run with --no-check)")
+    return Setup(registry, grammar_text, grammar, names, checker)
 
 
 def load_cases(path: Path, grammar: Grammar) -> list[dict]:
@@ -122,7 +138,9 @@ def resolve_model(arg: Path | None) -> Path:
 # ---------------------------------------------------------------- asking the model
 def ask(client: Client, setup: Setup, query: str, args: argparse.Namespace) -> Result:
     messages = build_messages(setup.registry, query, few_shot=not args.zero_shot)
-    completion = client.chat(messages, None if args.no_grammar else setup.grammar_text,
+    plan = setup.checker.plan(query) if setup.checker else None
+    grammar = None if args.no_grammar else (plan.grammar if plan else setup.grammar_text)
+    completion = client.chat(messages, grammar,
                              max_tokens=args.max_tokens, temperature=args.temperature, seed=args.seed)
     try:
         output = json.loads(completion.text)
@@ -130,7 +148,7 @@ def ask(client: Client, setup: Setup, query: str, args: argparse.Namespace) -> R
         output = None
     if not isinstance(output, dict):
         output = None
-    return Result(completion.text, output, matches(setup.grammar, completion.text), completion)
+    return Result(completion.text, output, matches(setup.grammar, completion.text), completion, plan)
 
 
 def describe(output: dict | None, names: dict[str, str]) -> str:
@@ -181,7 +199,9 @@ def repl(client: Client, setup: Setup, args: argparse.Namespace) -> int:
         pass
     mode = "zero-shot" if args.zero_shot else "few-shot"
     grammar = "off" if args.no_grammar else rel(args.grammar)
-    print(f"HomeLoop demo ({mode}, grammar: {grammar}). Type a Turkish request; q or Ctrl-D quits.")
+    check = "on" if setup.checker else "off"
+    print(f"HomeLoop demo ({mode}, grammar: {grammar}, request check: {check}). "
+          "Type a request; q or Ctrl-D quits.")
     while True:
         try:
             query = input("homeloop> ").strip()
@@ -198,12 +218,16 @@ def repl(client: Client, setup: Setup, args: argparse.Namespace) -> int:
             print(f"  error: {e}")
             continue
         c = r.completion
-        flags = "grammar ✓" if r.grammar_ok else "grammar ✗"
+        stats = [f"{c.seconds:.2f} s", f"{c.completion_tokens} tokens"]
+        if not r.grammar_ok:  # only possible with --no-grammar or a cut-off reply
+            stats.append("⚠ not allowed by the home grammar")
         if c.finish_reason == "length":
-            flags += f", cut off at --max-tokens {args.max_tokens}"
+            stats.append(f"cut off at --max-tokens {args.max_tokens}")
+        if r.plan:
+            print(f"  check: {r.plan.reason}")
         print(r.text)
         print(f"  {describe(r.output, setup.names)}")
-        print(f"  {c.seconds:.2f} s · {c.completion_tokens} tokens · {flags}")
+        print("  " + " · ".join(stats))
 
 
 def batch(client: Client, setup: Setup, cases: list[dict], args: argparse.Namespace) -> int:
@@ -220,8 +244,12 @@ def batch(client: Client, setup: Setup, cases: list[dict], args: argparse.Namesp
             print(f"{pad}expected {compact(case['expected'])}")
             print(f"{pad}got      {r.text}")
             print(f"{pad}         {describe(r.output, setup.names)}")
+            if r.plan:
+                print(f"{pad}check    {r.plan.reason}")
         records.append({"query": case["query"], "expected": case["expected"], "got": r.text,
-                        "grammar_ok": r.grammar_ok, "score": asdict(s), "completion": asdict(r.completion)})
+                        "grammar_ok": r.grammar_ok, "score": asdict(s), "completion": asdict(r.completion),
+                        "check": ({"decision": r.plan.decision, "reason": r.plan.reason,
+                                   "candidates": r.plan.candidates} if r.plan else None)})
 
     totals = summarize(scores)
     print()
@@ -238,7 +266,8 @@ def batch(client: Client, setup: Setup, cases: list[dict], args: argparse.Namesp
             "created": datetime.now().isoformat(timespec="seconds"),
             "settings": {"model": str(args.model_path), "server": args.server, "home": rel(args.home),
                          "grammar": None if args.no_grammar else rel(args.grammar),
-                         "few_shot": not args.zero_shot, "temperature": args.temperature,
+                         "few_shot": not args.zero_shot, "request_check": setup.checker is not None,
+                         "temperature": args.temperature,
                          "seed": args.seed, "max_tokens": args.max_tokens, "cases": rel(args.batch)},
             "totals": {m: {"passed": p, "of": n} for m, (p, n) in totals.items()},
             "results": records,
@@ -256,12 +285,16 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                    help="run every test case and print accuracy instead of the interactive prompt")
     p.add_argument("--out", type=Path, metavar="REPORT.json", help="with --batch: also write a JSON report")
     p.add_argument("--zero-shot", action="store_true", help="leave the few-shot examples out of the prompt")
+    p.add_argument("--no-check", action="store_true",
+                   help="skip the request check: decode with the full home grammar")
     p.add_argument("--no-grammar", action="store_true",
-                   help="decode without the grammar, to compare (the reply is still checked against it)")
+                   help="decode without any grammar, to compare (implies --no-check; replies are still "
+                        "checked against the home grammar)")
     p.add_argument("--show-prompt", action="store_true", help="print the chat messages and exit")
     p.add_argument("--model", type=Path, help="GGUF model (default: $HOMELOOP_MODEL or models/...)")
     p.add_argument("--home", type=Path, default=DEFAULT_HOME, help="home registry YAML")
     p.add_argument("--grammar", type=Path, default=DEFAULT_GRAMMAR, help="GBNF generated from --home")
+    p.add_argument("--lexicon", type=Path, default=DEFAULT_LEXICON, help="words for the request check")
     p.add_argument("--server", metavar="URL", help="use this running llama-server instead of starting one")
     p.add_argument("--port", type=int, default=0, help="port for the started server (default: a free one)")
     p.add_argument("--ctx", type=int, default=8192, help="context size for the started server")
@@ -271,6 +304,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     args = p.parse_args(argv)
     if args.out and not args.batch:
         p.error("--out needs --batch")
+    args.no_check = args.no_check or args.no_grammar
     return args
 
 

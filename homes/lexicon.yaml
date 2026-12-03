@@ -1,0 +1,103 @@
+# Words the request check (demo/check.py) uses to find devices and rooms in a request.
+# Turkish and English. Not home-specific: homes/*.yaml say which kind and room each entity is.
+#
+# Matching ignores case and Turkish letters (ı=i, ş=s, ğ=g, ü=u, ö=o, ç=c), and a word matches the
+# start of a request word, so write stems: "mutfa" matches mutfak, mutfağı, mutfakta. Several words
+# make a phrase ("yatak oda" matches "yatak odasındaki"). A trailing $ means whole word only ("wc$").
+# Turkish softens a final k/t/p before a vowel (müzik → müziği, şerit → şeridi): list both stems.
+# Never add a word that folds to a common verb: "AC" folds like "aç" (open).
+# The longest match wins: "su ısıtıcı" (kettle, unknown) beats "ısıtıcı" (heater).
+#
+# rooms            room ids used by `room:` in homes/*.yaml. Room "all" (whole house) has no words
+#                  and is never filtered out by a room.
+# kinds            device kinds used by `kind:`. `is:` puts a kind inside a wider one, so a word of the
+#                  wider kind finds it too ("ışık" finds rgb_led_strip, warning_led, ...).
+# verbs            action words that point at kinds when the request names no device ("salonu ısıt").
+# unknown_devices  things no home here has; a request naming one is rejected (unsupported_device).
+# unknown_rooms    same for rooms.
+
+rooms:
+  living_room: [salon, oturma oda, living room, lounge]
+  kitchen:     [mutfa, kitchen]
+  bedroom:     [yatak oda, bedroom]
+  kids_room:   [çocuk oda, kids room, children, nursery]
+  bathroom:    [banyo, bathroom]
+  toilet:      [tuvalet, wc$, toilet, restroom]
+  hallway:     [koridor, antre, hol$, holde, holü, hallway, corridor, hall]
+  entrance:    [giriş, entrance, entry]
+  balcony:     [balkon, balcony]
+  garden:      [bahçe, garden, yard]
+
+kinds:
+  # lights
+  light:          {words: [ışık, ışığ, lamba, aydınlat, light, lamp]}
+  dimmable_light: {is: light}
+  rgb_led_strip:  {is: light, words: [şerit, şerid, led, strip, rgb]}
+  warning_led:    {is: light, words: [uyarı lamba, uyarı ışığ, warning light, warning led]}
+  door_light:     {is: light, words: [kapı lamba, kapı ışığ, door light, porch light]}
+  garden_light:   {is: light}
+  # climate
+  air_conditioner: {words: [klima, air condition]}
+  heater:          {words: [ısıtıcı, termostat, termostad, heater, thermostat]}
+  combi_boiler:    {words: [kombi, kalorifer, petek, peteğ, boiler, heating]}
+  # fans
+  any_fan:     {words: [fan]}
+  fan:         {is: any_fan, words: [vantilatör, pervane]}
+  exhaust_fan: {is: any_fan, words: [aspiratör, exhaust, extractor]}
+  # doors and covers
+  door:         {words: [kapı, door]}
+  door_lock:    {is: door, words: [kilit, kilid, lock, unlock]}
+  front_door:   {is: door, words: [dış kapı, door opener, gate]}
+  door_contact: {is: door}
+  window:       {words: [pencere, window]}
+  blind:        {words: [panjur, perde, stor, blind, shutter, curtain]}
+  ramp:         {words: [rampa, merdiven, ramp, stair]}
+  # media
+  tv:           {words: [televizyon, tv, television]}
+  home_cinema:  {words: [sinema, home cinema, home theater, home theatre]}
+  music_system: {words: [müzik, müziğ, şarkı, hoparlör, music, song, speaker]}
+  # switches
+  smart_plug:      {words: [priz, plug, socket, outlet]}
+  oven:            {words: [fırın, oven]}
+  dishwasher:      {words: [bulaşık, dishwasher]}
+  washing_machine: {words: [çamaşır, washing machine, washer]}
+  dryer:           {words: [kurutma, dryer]}
+  relay:           {words: [röle, relay]}
+  water_pump:      {words: [pompa, sulama, pump, irrigation, sprinkler]}
+  main_power:      {words: [şalter, elektrik, elektriğ, main power, power supply]}
+  # other controllable
+  gas_valve: {words: [vana, doğalgaz, gaz, valve, gas]}
+  camera:    {words: [kamera, camera]}
+  siren:     {words: [alarm, siren, buzzer]}
+  mode:      {words: [mod, mode]}
+  # sensors (read-only: they can trigger an automation, never be switched)
+  temperature:   {words: [sıcaklık, sıcaklığ, temperature]}
+  humidity:      {words: [nem, humidity]}
+  light_level:   {words: [ışık seviye, aydınlık, aydınlığ, light level, illuminance, lux]}
+  air_quality:   {words: [hava kalite, co2, karbondioksit, air quality]}
+  motion:        {words: [hareket, motion]}
+  refrigerator:  {words: [buzdolab, buzdolap, fridge, refrigerator]}
+  gas:           {words: [gaz kaçağ, gaz kaçak, gas leak]}
+  flame:         {words: [alev, yangın, flame, fire]}
+  sound:         {words: [ses seviye, gürültü, sound, noise]}
+  panic_button:  {words: [panik, panic]}
+  tap:           {words: [musluk, musluğ, tap$, faucet]}
+  rfid:          {words: [rfid, kart okuyucu, card reader]}
+  rain:          {words: [yağmur, rain]}
+  soil_moisture: {words: [toprak nem, toprağ nem, soil]}
+  heart_rate:    {words: [nabız, nabz, heart rate, pulse]}
+  energy_meter:  {words: [enerji, voltaj, gerilim, akım, güç, frekans, fatura, maliyet,
+                          energy, voltage, current$, power factor, frequency, cost, bill]}
+
+verbs:
+  heat:  {words: [ısıt, heat, warm], kinds: [heater, air_conditioner, combi_boiler]}
+  cool:  {words: [soğut, serinlet, cool], kinds: [air_conditioner, fan]}
+  water: {words: [sula, water$], kinds: [water_pump]}
+
+unknown_devices: [kahve, mikrodalga, ütü, süpürge, su ısıtıcı, kettle, çaycı, çay makine, kapı zil, zil,
+                  nemlendirici, hava temizley, jakuzi, sauna, havuz, şömine, dondurucu, tost, ekmek kızart,
+                  robot, coffee, microwave, iron$, vacuum, toaster, doorbell, humidifier, air purifier,
+                  pool, fireplace, freezer, garage door]
+
+unknown_rooms: [garaj, bodrum, çatı, tavan ara, çalışma oda, ofis, misafir oda, kiler, depo, çamaşırhane,
+                garage, basement, attic, office, study$, guest room, cellar, laundry]

@@ -20,6 +20,9 @@
 #   options       choices for a select entity
 #   unit          unit of a sensor value
 #   name_tr       Turkish display name, used in the model prompt (not by the grammar)
+#   kind          device kind (the gbnf value in the comment); words for it are in homes/lexicon.yaml
+#   room          room id (see homes/lexicon.yaml), "all" = whole house
+#                 name_tr, kind and room are used by the demo's prompt and request check, not by the grammar.
 # The grammar generator only handles what demo-home.yaml uses, so new domains
 # and keys need generator support before they show up in a grammar.
 
@@ -30,271 +33,417 @@ entities:
   - id: light.living_room            # dimmable_light . kisilabilir isik  (demo-home)
     name: Living room light
     name_tr: Salon ışığı
+    kind: dimmable_light
+    room: living_room
   - id: light.living_room_strip      # rgb_led_strip . RGB serit LED
     name: Living room RGB strip
     name_tr: Salon RGB şerit LED
+    kind: rgb_led_strip
+    room: living_room
     color_modes: [rgb]
   - id: climate.living_room          # air_conditioner . klima
     name: Living room air conditioner
     name_tr: Salon kliması
+    kind: air_conditioner
+    room: living_room
     temperature: {min: 16, max: 30}
     hvac_modes: ["off", cool, heat, dry, fan_only, auto]
   - id: cover.living_room_window     # window . pencere
     name: Living room window
     name_tr: Salon penceresi
+    kind: window
+    room: living_room
   - id: cover.living_room_blind      # blind . panjur
     name: Living room blind
     name_tr: Salon panjuru
+    kind: blind
+    room: living_room
     position: {min: 0, max: 100}
   - id: media_player.living_room_tv  # tv . televizyon
     name: Living room TV
     name_tr: Salon televizyonu
+    kind: tv
+    room: living_room
   - id: media_player.home_cinema     # home_cinema . ev sinemasi
     name: Home cinema
     name_tr: Ev sineması
+    kind: home_cinema
+    room: living_room
   - id: switch.living_room_plug      # smart_plug . akilli priz
     name: Living room smart plug
     name_tr: Salon akıllı prizi
+    kind: smart_plug
+    room: living_room
   - id: sensor.living_room_temperature   # temperature . sicaklik (DHT22)
     name: Living room temperature
     name_tr: Salon sıcaklığı
+    kind: temperature
+    room: living_room
     unit: "°C"
   - id: sensor.living_room_humidity      # humidity . nem
     name: Living room humidity
     name_tr: Salon nemi
+    kind: humidity
+    room: living_room
     unit: "%"
   - id: sensor.living_room_illuminance   # light_level . isik / LDR
     name: Living room light level
     name_tr: Salon ışık seviyesi
+    kind: light_level
+    room: living_room
     unit: "lx"
   - id: sensor.living_room_co2           # air_quality . hava kalitesi (MQ-135)
     name: Living room CO2
     name_tr: Salon hava kalitesi (CO2)
+    kind: air_quality
+    room: living_room
     unit: "ppm"
   - id: binary_sensor.living_room_motion # motion . hareket (PIR)
     name: Living room motion
     name_tr: Salon hareket sensörü
+    kind: motion
+    room: living_room
 
   # == Kitchen (mutfak) =======================================================
   - id: light.kitchen                # light . lamba  (demo-home)
     name: Kitchen light
     name_tr: Mutfak ışığı
+    kind: light
+    room: kitchen
   - id: light.kitchen_warning        # warning_led . kirmizi uyari lambasi
     name: Kitchen gas warning LED
     name_tr: Mutfak gaz uyarı lambası
+    kind: warning_led
+    room: kitchen
     color_modes: [onoff]
   - id: valve.kitchen_gas            # gas_valve . dogalgaz vanasi
     name: Kitchen gas valve
     name_tr: Mutfak doğalgaz vanası
+    kind: gas_valve
+    room: kitchen
   - id: switch.oven                  # oven . firin  (demo-home)
     name: Oven plug
     name_tr: Fırın prizi
+    kind: oven
+    room: kitchen
   - id: switch.dishwasher            # dishwasher . bulasik makinesi
     name: Dishwasher
     name_tr: Bulaşık makinesi
+    kind: dishwasher
+    room: kitchen
   - id: binary_sensor.refrigerator_door  # refrigerator + door_contact . buzdolabi kapisi
     name: Refrigerator door
     name_tr: Buzdolabı kapısı
+    kind: refrigerator
+    room: kitchen
   - id: binary_sensor.kitchen_gas        # gas . gaz kacagi (MQ-2 / MQ-6)
     name: Kitchen gas leak
     name_tr: Mutfak gaz kaçağı sensörü
+    kind: gas
+    room: kitchen
   - id: binary_sensor.kitchen_flame      # flame . alev / yangin
     name: Kitchen flame
     name_tr: Mutfak alev sensörü
+    kind: flame
+    room: kitchen
 
   # == Bedroom (yatak odasi) ==================================================
   - id: light.bedroom                # dimmable_light . kisilabilir isik
     name: Bedroom light
     name_tr: Yatak odası ışığı
+    kind: dimmable_light
+    room: bedroom
   - id: climate.bedroom              # heater . isitici  (demo-home)
     name: Bedroom thermostat
     name_tr: Yatak odası ısıtıcısı
+    kind: heater
+    room: bedroom
     temperature: {min: 5, max: 35}
     hvac_modes: ["off", heat]  # quoted: YAML reads bare off as false
   - id: fan.bedroom                  # fan . vantilator
     name: Bedroom fan
     name_tr: Yatak odası vantilatörü
+    kind: fan
+    room: bedroom
     preset_modes: [low, medium, high]
   - id: cover.bedroom_blind          # blind . panjur
     name: Bedroom blind
     name_tr: Yatak odası panjuru
+    kind: blind
+    room: bedroom
     position: {min: 0, max: 100}
   - id: sensor.bedroom_temperature       # temperature . sicaklik
     name: Bedroom temperature
     name_tr: Yatak odası sıcaklığı
+    kind: temperature
+    room: bedroom
     unit: "°C"
   - id: sensor.bedroom_sound_level       # sound . ses seviyesi
     name: Bedroom sound level
     name_tr: Yatak odası ses seviyesi
+    kind: sound
+    room: bedroom
     unit: "dB"
   - id: binary_sensor.bedroom_motion     # motion . hareket (PIR)
     name: Bedroom motion
     name_tr: Yatak odası hareket sensörü
+    kind: motion
+    room: bedroom
   - id: binary_sensor.panic_button       # panic_button . panik butonu
     name: Bedside panic button
     name_tr: Başucu panik butonu
+    kind: panic_button
+    room: bedroom
 
   # == Kids room (cocuk odasi) ================================================
   - id: light.kids_room              # light . lamba
     name: Kids room light
     name_tr: Çocuk odası ışığı
+    kind: light
+    room: kids_room
   - id: switch.kids_room_plug        # smart_plug . akilli priz
     name: Kids room smart plug
     name_tr: Çocuk odası akıllı prizi
+    kind: smart_plug
+    room: kids_room
   - id: sensor.kids_room_temperature     # temperature . sicaklik
     name: Kids room temperature
     name_tr: Çocuk odası sıcaklığı
+    kind: temperature
+    room: kids_room
     unit: "°C"
 
   # == Bathroom (banyo) =======================================================
   - id: light.bathroom               # light . lamba
     name: Bathroom light
     name_tr: Banyo ışığı
+    kind: light
+    room: bathroom
   - id: fan.bathroom                 # fan . aspirator  (on/off only)
     name: Bathroom exhaust fan
     name_tr: Banyo aspiratörü
+    kind: exhaust_fan
+    room: bathroom
   - id: switch.washing_machine       # washing_machine . camasir makinesi
     name: Washing machine
     name_tr: Çamaşır makinesi
+    kind: washing_machine
+    room: bathroom
   - id: sensor.bathroom_humidity         # humidity . nem
     name: Bathroom humidity
     name_tr: Banyo nemi
+    kind: humidity
+    room: bathroom
     unit: "%"
   - id: binary_sensor.bathroom_motion    # motion . hareket
     name: Bathroom motion
     name_tr: Banyo hareket sensörü
+    kind: motion
+    room: bathroom
   - id: binary_sensor.bathroom_tap       # proximity . yakinlik (musluk)
     name: Bathroom tap in use
     name_tr: Banyo musluğu kullanımda
+    kind: tap
+    room: bathroom
 
   # == Toilet (tuvalet / WC) ==================================================
   - id: light.toilet                 # light . lamba
     name: Toilet light
     name_tr: Tuvalet ışığı
+    kind: light
+    room: toilet
   - id: binary_sensor.toilet_door        # door_contact . kapi acik/kapali
     name: Toilet door
     name_tr: Tuvalet kapısı
+    kind: door_contact
+    room: toilet
 
   # == Hallway (koridor / antre) ==============================================
   - id: light.hallway                # light . lamba
     name: Hallway light
     name_tr: Koridor ışığı
+    kind: light
+    room: hallway
   - id: switch.hallway_relay         # relay . role / akilli anahtar
     name: Hallway smart relay
     name_tr: Koridor akıllı rölesi
+    kind: relay
+    room: hallway
   - id: binary_sensor.hallway_motion     # motion . hareket (PIR)
     name: Hallway motion
     name_tr: Koridor hareket sensörü
+    kind: motion
+    room: hallway
 
   # == Entrance (giris / dis kapi) ============================================
   - id: lock.front_door              # door_lock . akilli kapi kilidi  (demo-home)
     name: Front door
     name_tr: Ön kapı kilidi
+    kind: door_lock
+    room: entrance
   - id: cover.front_door_opener      # front_door . servo motorlu dis kapi
     name: Front door opener
     name_tr: Dış kapı açıcı (motorlu)
+    kind: front_door
+    room: entrance
   - id: cover.entrance_ramp          # ramp . rampaya donusen merdiven
     name: Entrance stair ramp
     name_tr: Giriş merdiven rampası
+    kind: ramp
+    room: entrance
   - id: light.entrance_door          # door_light . kapi aydinlatmasi
     name: Entrance door light
     name_tr: Giriş kapısı lambası
+    kind: door_light
+    room: entrance
     color_modes: [onoff]
   - id: camera.entrance              # camera . guvenlik kamerasi
     name: Entrance camera
     name_tr: Giriş güvenlik kamerası
+    kind: camera
+    room: entrance
   - id: sensor.entrance_rfid             # rfid . RFID kart okuyucu  (value: last card id)
     name: Entrance RFID reader
     name_tr: Giriş RFID kart okuyucu
+    kind: rfid
+    room: entrance
   - id: binary_sensor.front_door_contact # door_contact . kapi acik/kapali (reed)
     name: Front door open
     name_tr: Ön kapı açık sensörü
+    kind: door_contact
+    room: entrance
   - id: binary_sensor.entrance_motion    # motion . hareket (PIR)
     name: Entrance motion
     name_tr: Giriş hareket sensörü
+    kind: motion
+    room: entrance
 
   # == Balcony (balkon) =======================================================
   - id: light.balcony                # light . lamba
     name: Balcony light
     name_tr: Balkon ışığı
+    kind: light
+    room: balcony
   - id: switch.dryer                 # dryer . kurutma makinesi
     name: Dryer
     name_tr: Kurutma makinesi
+    kind: dryer
+    room: balcony
   - id: binary_sensor.balcony_door       # door_contact . kapi acik/kapali
     name: Balcony door
     name_tr: Balkon kapısı
+    kind: door_contact
+    room: balcony
 
   # == Garden (bahce) =========================================================
   - id: light.garden                 # garden_light . bahce aydinlatmasi
     name: Garden light
     name_tr: Bahçe aydınlatması
+    kind: garden_light
+    room: garden
     color_modes: [onoff]
   - id: switch.garden_pump           # water_pump . sulama pompasi
     name: Garden irrigation pump
     name_tr: Bahçe sulama pompası
+    kind: water_pump
+    room: garden
   - id: camera.garden                # camera . guvenlik kamerasi
     name: Garden camera
     name_tr: Bahçe güvenlik kamerası
+    kind: camera
+    room: garden
   - id: sensor.garden_soil_moisture      # soil_moisture . toprak nemi
     name: Garden soil moisture
     name_tr: Bahçe toprak nemi
+    kind: soil_moisture
+    room: garden
     unit: "%"
   - id: sensor.garden_illuminance        # light_level . isik / LDR
     name: Garden light level
     name_tr: Bahçe ışık seviyesi
+    kind: light_level
+    room: garden
     unit: "lx"
   - id: binary_sensor.garden_rain        # rain . yagmur
     name: Garden rain
     name_tr: Bahçe yağmur sensörü
+    kind: rain
+    room: garden
 
   # == Whole house (tum ev, room "all") =======================================
   - id: climate.combi_boiler         # combi_boiler . kombi / kalorifer
     name: Combi boiler
     name_tr: Kombi (kalorifer)
+    kind: combi_boiler
+    room: all
     temperature: {min: 5, max: 30}
     hvac_modes: ["off", heat]
   - id: media_player.music_system    # music_system . muzik sistemi
     name: Music system
     name_tr: Müzik sistemi
+    kind: music_system
+    room: all
   - id: siren.home                   # siren . alarm sireni / buzzer
     name: Alarm siren
     name_tr: Alarm sireni
+    kind: siren
+    room: all
   - id: switch.main_power            # main_power . ana elektrik kesme rolesi
     name: Main power cut-off          # cuts power to the whole house; leave it to the risk gate
     name_tr: Ana elektrik şalteri
+    kind: main_power
+    room: all
   - id: select.home_mode             # mode . ev modu
     name: Home mode
     name_tr: Ev modu
+    kind: mode
+    room: all
     options: [auto, manual, security, holiday, night, emergency, seasonal, fail_safe]
   - id: sensor.resident_heart_rate       # heart_rate . nabiz (wearable)
     name: Resident heart rate
     name_tr: Ev sakini nabzı
+    kind: heart_rate
+    room: all
     unit: "bpm"
   # Energy meter (PZEM-004T): energy_meter . enerji olcer
   - id: sensor.mains_voltage
     name: Mains voltage
     name_tr: Şebeke gerilimi
+    kind: energy_meter
+    room: all
     unit: "V"
   - id: sensor.mains_current
     name: Mains current
     name_tr: Şebeke akımı
+    kind: energy_meter
+    room: all
     unit: "A"
   - id: sensor.mains_power
     name: Mains power
     name_tr: Anlık güç tüketimi
+    kind: energy_meter
+    room: all
     unit: "W"
   - id: sensor.mains_energy
     name: Energy used
     name_tr: Harcanan enerji
+    kind: energy_meter
+    room: all
     unit: "kWh"
   - id: sensor.mains_power_factor
     name: Power factor
     name_tr: Güç faktörü
+    kind: energy_meter
+    room: all
   - id: sensor.mains_frequency
     name: Mains frequency
     name_tr: Şebeke frekansı
+    kind: energy_meter
+    room: all
     unit: "Hz"
   - id: sensor.energy_cost
     name: Energy cost
     name_tr: Enerji maliyeti
+    kind: energy_meter
+    room: all
     unit: "TRY"

@@ -120,7 +120,7 @@ def generate(registry: dict) -> str:
 
     out = [f"# HomeLoop grammar for home '{home}', generator v{VERSION}.",
            "# Generated from the home registry; do not edit by hand.",
-           "root ::= command | automation | clarify | reject"]
+           "root ::= (set below)"]
     actions: list[str] = []
     entity_rules: list[str] = []
 
@@ -298,6 +298,9 @@ def generate(registry: dict) -> str:
         rule(f"{rname(dom)}-options", lit("[") + f" {entity_rule(dom)} ( " + lit(",") + f" {entity_rule(dom)} ){{{n},{n}}} " + lit("]"))
     if multi:
         rule("clarify", lit('{"kind":"clarify","options":') + " ( " + alts(f"{rname(d)}-options" for d in multi) + " ) " + lit("}"))
+    # clarify only exists when some domain has two devices (always true for whole homes,
+    # not for a registry narrowed to a few entities).
+    out[2] = "root ::= " + alts(["command", "automation"] + (["clarify"] if multi else []) + ["reject"])
     rule("reject", lit('{"kind":"reject","reason":') + " ( " + jstr("unsupported_device") + " | " + jstr("out_of_scope") + " ) " + lit("}"))
 
     # ---- entities

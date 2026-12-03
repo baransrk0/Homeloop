@@ -23,23 +23,55 @@ cd Homeloop
 Sonraki çalıştırmalar doğrudan demoyu açar. Makinede ~1,5 GB boş RAM yeterli; GPU gerekmez.
 
 ```
-homeloop> Hafta sonu sabah 9da salon panjurunu aç
-{"kind":"automation","triggers":[{"type":"time","at":"09:00","weekdays":["sat","sun"]}],"actions":[{"op":"cover.open_cover","entity":"cover.living_room_blind"}]}
-  automation: when at 09:00 on sat,sun → cover.open_cover → cover.living_room_blind (Salon panjuru)
-  1.55 s · 47 tokens · grammar ✓
+homeloop> yatak odası ışığını kapat ve kombiyi 20 derece yap
+  check: yatak odası→bedroom · ışığını→light · kombiyi→combi_boiler ⇒ only light.bedroom, climate.combi_boiler
+{"kind":"command","actions":[{"op":"light.turn_off","entity":"light.bedroom"},{"op":"climate.set_temperature","entity":"climate.combi_boiler","params":{"temperature":20}}]}
+  command: light.turn_off → light.bedroom (Yatak odası ışığı); climate.set_temperature → climate.combi_boiler (Kombi (kalorifer)) {"temperature":20}
+  0.62 s · 42 tokens
+homeloop> salondaki buzdolabını kapat
+  check: no refrigerator ("buzdolabını") in the living_room ("salondaki") in this home ⇒ reject (unsupported_device)
+{"kind":"reject","reason":"unsupported_device"}
 ```
+
+### İstek kontrolü
+
+Grammar tek başına sadece biçimi garanti eder: evdeki her cihaz her istek için yazılabilir, yani "salondaki buzdolabını kapat" isteği geçerli ama yanlış bir `switch.oven` komutuna dönüşebilir. Bu yüzden her istek modele gitmeden önce bir kontrolden geçer (`demo/check.py`). Kontrol, istekteki cihaz, oda ve eylem kelimelerini bulur (`homes/lexicon.yaml`, Türkçe ve İngilizce, Türkçe karakter olmadan da çalışır) ve grammar'ı o isteğe göre daraltır:
+
+| İstek | Kontrolün kararı |
+|---|---|
+| Evde olmayan cihaz/oda ("kahve makinesi", "garaj"), sadece sensör olan cihaz ("buzdolabı"), odada olmayan cihaz ("salondaki fırın") | Sadece `reject` (`unsupported_device`) yazılabilir |
+| Evle ilgili hiçbir kelime yok ("Yarın hava nasıl olacak?") | Sadece `reject` (`out_of_scope`) |
+| Tek cihaz kelimesi, oda yok, iki cihaza uyuyor ("Panjuru kapat") | Sadece `clarify` (bu iki cihaz arasında) |
+| Diğer durumlar | Sadece isteğe uyan cihazlar yazılabilir; sensörler (otomasyon tetikleyicileri), `clarify` ve `reject` kalır |
+
+`--no-check` kontrolü kapatır (tam grammar ile karşılaştırma için).
 
 Diğer modlar (seçenekler `demo/cli.py`'ye aynen geçer):
 
 ```bash
-./start.sh --batch demo/cases.jsonl              # 31 test isteği: tür / işlem / cihaz / tam JSON doğruluğu
+./start.sh --batch demo/cases.jsonl              # 35 test isteği: tür / işlem / cihaz / tam JSON doğruluğu
+./start.sh --batch demo/cases.jsonl --no-check   # istek kontrolü kapalı
 ./start.sh --batch demo/cases.jsonl --zero-shot  # prompt'ta örnek olmadan
 ./start.sh --batch demo/cases.jsonl --no-grammar # grammar kapalı, karşılaştırma için
 ./start.sh --show-prompt                         # modele giden prompt'u göster
 ./start.sh --help                                # tüm seçenekler
 ```
 
-Başka bir GGUF denemek için: `HOMELOOP_MODEL=/yol/model.gguf ./start.sh`. Test isteklerini `demo/cases.jsonl`'a ekleyebilirsin (satır başına `{"query": ..., "expected": {...}}`).
+Başka bir GGUF denemek için: `HOMELOOP_MODEL=/yol/model.gguf ./start.sh`. Test isteklerini `demo/cases.jsonl`'a ekleyebilirsin (satır başına `{"query": ..., "expected": {...}}`); bizim yazmadığımız istekler en değerli olanlar.
+
+### Model karşılaştırması
+
+35 test isteği, aynı prompt, grammar açık, Q4_K_M (2026-12-04). "Tam" = JSON'un tamamı doğru.
+
+| Model | Boyut | Kontrol açık: tür / cihaz / tam | Kontrol kapalı: tam |
+|---|---|---|---|
+| **Qwen3-1.7B** (varsayılan) | 1,3 GB | 35/35 · 29/29 · **33/35** | 24/35 |
+| Qwen2.5-1.5B-Instruct | 1,0 GB | 35/35 · 29/29 · 31/35 | 21/35 |
+| Qwen3.5-2B | 1,3 GB | 34/35 · 26/29 · 30/35 | 28/35 |
+
+İlk 31 istekte kontrolsüz denenen diğerleri: Llama-3.2-1B 10/31, Gemma-3-1B 3/31, LFM2-1.2B 3/31, Qwen2.5-0.5B 3/31, Kumru-2B 2/31 (Türkçe için eğitilmiş, ama İngilizce talimatlı JSON görevinde neredeyse her isteği reddediyor). Kontrol, bu test istekleri göz önündeyken yazıldı; gerçek başarıyı görmek için yeni istekler gerekiyor.
+
+Testler (model gerekmez): `.venv/bin/python -m pip install -r requirements-dev.txt && .venv/bin/python -m pytest tests/`
 
 ## Dosyalar
 
@@ -58,7 +90,10 @@ Başka bir GGUF denemek için: `HOMELOOP_MODEL=/yol/model.gguf ./start.sh`. Test
 | `start.sh` | Demoyu kurar ve başlatır (Python/llama.cpp kontrolü, `.venv`, model indirme) |
 | `demo/cli.py` | Demo CLI: etkileşimli mod ve `--batch` ölçüm modu |
 | `demo/prompt.py` | Modele giden prompt: kurallar, cihaz listesi, örnekler |
-| `demo/cases.jsonl` | Batch modu için 31 Türkçe test isteği ve beklenen çıktıları |
+| `demo/check.py` | İstek kontrolü: grammar'ı her istek için daraltır |
+| `homes/lexicon.yaml` | Kontrolün cihaz/oda/eylem kelimeleri (Türkçe + İngilizce) |
+| `demo/cases.jsonl` | Batch modu için 35 test isteği ve beklenen çıktıları |
+| `tests/test_check.py` | İstek kontrolünün testleri |
 
 ## Nasıl çalışır
 
