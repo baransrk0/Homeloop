@@ -1,0 +1,31 @@
+{"query":"Mutfak ışığını aç","expected":{"kind":"command","actions":[{"op":"light.turn_on","entity":"light.kitchen"}]}}
+{"query":"Salondaki ışığı kapat","expected":{"kind":"command","actions":[{"op":"light.turn_off","entity":"light.living_room"}]}}
+{"query":"Yatak odası ışığını yüzde 30'a düşür","expected":{"kind":"command","actions":[{"op":"light.turn_on","entity":"light.bedroom","params":{"brightness_pct":30}}]}}
+{"query":"Salondaki şerit ledi kırmızı yap","expected":{"kind":"command","actions":[{"op":"light.turn_on","entity":"light.living_room_strip","params":{"rgb_color":[255,0,0]}}]}}
+{"query":"Bahçe ışıklarını yak","expected":{"kind":"command","actions":[{"op":"light.turn_on","entity":"light.garden"}]}}
+{"query":"Koridor ışığını kapat","expected":{"kind":"command","actions":[{"op":"light.turn_off","entity":"light.hallway"}]}}
+{"query":"Çamaşır makinesini çalıştır","expected":{"kind":"command","actions":[{"op":"switch.turn_on","entity":"switch.washing_machine"}]}}
+{"query":"Fırını kapat","expected":{"kind":"command","actions":[{"op":"switch.turn_off","entity":"switch.oven"}]}}
+{"query":"Sulama pompasını aç","expected":{"kind":"command","actions":[{"op":"switch.turn_on","entity":"switch.garden_pump"}]}}
+{"query":"Çocuk odasının prizini kapat","expected":{"kind":"command","actions":[{"op":"switch.turn_off","entity":"switch.kids_room_plug"}]}}
+{"query":"Ön kapıyı kilitle","expected":{"kind":"command","actions":[{"op":"lock.lock","entity":"lock.front_door"}]}}
+{"query":"Salon klimasını 24 dereceye ayarla","expected":{"kind":"command","actions":[{"op":"climate.set_temperature","entity":"climate.living_room","params":{"temperature":24}}]}}
+{"query":"Klimayı soğutmaya al","expected":{"kind":"command","actions":[{"op":"climate.set_hvac_mode","entity":"climate.living_room","params":{"hvac_mode":"cool"}}]}}
+{"query":"Yatak odasındaki ısıtıcıyı kapat","expected":{"kind":"command","actions":[{"op":"climate.set_hvac_mode","entity":"climate.bedroom","params":{"hvac_mode":"off"}}]}}
+{"query":"Vantilatörü yüksek hıza al","expected":{"kind":"command","actions":[{"op":"fan.set_preset_mode","entity":"fan.bedroom","params":{"preset_mode":"high"}}]}}
+{"query":"Banyodaki aspiratörü çalıştır","expected":{"kind":"command","actions":[{"op":"fan.turn_on","entity":"fan.bathroom"}]}}
+{"query":"Salon panjurunu yarıya indir","expected":{"kind":"command","actions":[{"op":"cover.set_cover_position","entity":"cover.living_room_blind","params":{"position":50}}]}}
+{"query":"Yatak odası panjurunu kapat","expected":{"kind":"command","actions":[{"op":"cover.close_cover","entity":"cover.bedroom_blind"}]}}
+{"query":"Salonun penceresini aç","expected":{"kind":"command","actions":[{"op":"cover.open_cover","entity":"cover.living_room_window"}]}}
+{"query":"Doğalgaz vanasını kapat","expected":{"kind":"command","actions":[{"op":"valve.close_valve","entity":"valve.kitchen_gas"}]}}
+{"query":"Televizyonu aç","expected":{"kind":"command","actions":[{"op":"media_player.turn_on","entity":"media_player.living_room_tv"}]}}
+{"query":"Ev sinemasını kapat","expected":{"kind":"command","actions":[{"op":"media_player.turn_off","entity":"media_player.home_cinema"}]}}
+{"query":"Müziği durdur","expected":{"kind":"command","actions":[{"op":"media_player.media_pause","entity":"media_player.music_system"}]}}
+{"query":"Evi tatil moduna al","expected":{"kind":"command","actions":[{"op":"select.select_option","entity":"select.home_mode","params":{"option":"holiday"}}]}}
+{"query":"Alarmı çaldır","expected":{"kind":"command","actions":[{"op":"siren.turn_on","entity":"siren.home"}]}}
+{"query":"Bahçe kamerasını kapat","expected":{"kind":"command","actions":[{"op":"camera.turn_off","entity":"camera.garden"}]}}
+{"query":"Salon ışığını kapat ve televizyonu aç","expected":{"kind":"command","actions":[{"op":"light.turn_off","entity":"light.living_room"},{"op":"media_player.turn_on","entity":"media_player.living_room_tv"}]}}
+{"query":"Her akşam gün batımında bahçe ışığını yak","expected":{"kind":"automation","triggers":[{"type":"sun","event":"sunset"}],"actions":[{"op":"light.turn_on","entity":"light.garden"}]}}
+{"query":"Panjuru kapat","expected":{"kind":"clarify","options":["cover.living_room_blind","cover.bedroom_blind"]}}
+{"query":"Mutfaktaki kahve makinesini aç","expected":{"kind":"reject","reason":"unsupported_device"}}
+{"query":"Yarın hava nasıl olacak?","expected":{"kind":"reject","reason":"out_of_scope"}}

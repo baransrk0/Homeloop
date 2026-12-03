@@ -1,0 +1,133 @@
+"""Chat messages for the demo: rules + device list (system), few-shot examples, then the query.
+
+The model never sees the GBNF. It learns the home from this prompt; llama-server applies the
+grammar while decoding (CLAUDE.md, "Design decisions"). No device state in this version.
+"""
+from __future__ import annotations
+
+import json
+
+from grammar_gen import SIMPLE_SERVICES, domain_of
+
+READ_ONLY = ("sensor", "binary_sensor")
+
+RULES = """\
+You turn Turkish smart-home requests into one compact JSON object. Output only the JSON.
+
+Output kinds:
+1. command, to do something now:
+   {"kind":"command","actions":[ACTION, ...]}   (1 to 4 actions)
+   ACTION = {"op":"<domain>.<service>","entity":"<device id>"}, plus "params":{...} when the service takes a value.
+2. automation, when the request names a time, a sun event or another device's state ("her gün 07:00'de", "gün batımında", "hareket olunca"):
+   {"kind":"automation","triggers":[TRIGGER, ...],"actions":[ACTION, ...]}
+   TRIGGER = {"type":"time","at":"HH:MM"} (optional "weekdays":["mon",...])
+           | {"type":"sun","event":"sunrise"} or "sunset"
+           | {"type":"state","entity":"<device id>","to":"<state>"}
+           | {"type":"numeric_state","entity":"<sensor id>","above":<number>} (or "below")
+3. clarify, when the request fits two devices of the same type and does not say which one:
+   {"kind":"clarify","options":["<device id>","<device id>"]}
+4. reject:
+   {"kind":"reject","reason":"unsupported_device"} when the device is not in this home,
+   {"kind":"reject","reason":"out_of_scope"} when the request is not about controlling the home.
+
+Rules:
+- Use only the device ids and services listed below.
+- "aç" means turn_on or open, "kapat" means turn_off or close.
+- Climate devices have no turn_on/turn_off: use set_hvac_mode with "heat", "cool" or "off".
+- Param names: brightness_pct and position (percent), temperature (°C, whole number), rgb_color [r,g,b],
+  hvac_mode, preset_mode, option.
+"""
+
+# Teach the output shapes. Keep these off the devices and phrasings in demo/cases.jsonl,
+# or the batch score measures copying instead of discrimination.
+EXAMPLES: list[tuple[str, dict]] = [
+    ("Banyo ışığını yüzde 40 yap",
+     {"kind": "command", "actions": [
+         {"op": "light.turn_on", "entity": "light.bathroom", "params": {"brightness_pct": 40}}]}),
+    ("Kombiyi 22 dereceye ayarla",
+     {"kind": "command", "actions": [
+         {"op": "climate.set_temperature", "entity": "climate.combi_boiler", "params": {"temperature": 22}}]}),
+    ("Bulaşık makinesini kapat ve balkon ışığını aç",
+     {"kind": "command", "actions": [
+         {"op": "switch.turn_off", "entity": "switch.dishwasher"},
+         {"op": "light.turn_on", "entity": "light.balcony"}]}),
+    ("Hafta içi her sabah 06:30'da kombiyi aç",
+     {"kind": "automation",
+      "triggers": [{"type": "time", "at": "06:30", "weekdays": ["mon", "tue", "wed", "thu", "fri"]}],
+      "actions": [{"op": "climate.set_hvac_mode", "entity": "climate.combi_boiler",
+                   "params": {"hvac_mode": "heat"}}]}),
+    ("Girişte hareket olunca giriş kapısı lambasını aç",
+     {"kind": "automation",
+      "triggers": [{"type": "state", "entity": "binary_sensor.entrance_motion", "to": "on"}],
+      "actions": [{"op": "light.turn_on", "entity": "light.entrance_door"}]}),
+    ("Kamerayı kapat",
+     {"kind": "clarify", "options": ["camera.entrance", "camera.garden"]}),
+    ("Garaj kapısını aç",
+     {"kind": "reject", "reason": "unsupported_device"}),
+    ("Bana bir fıkra anlat",
+     {"kind": "reject", "reason": "out_of_scope"}),
+]
+
+
+def compact(obj: object) -> str:
+    """The form the grammar emits: no spaces, keys in the given order."""
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def display_name(entity: dict) -> str:
+    return entity.get("name_tr") or entity["name"]
+
+
+def capabilities(entity: dict) -> str:
+    """What the grammar lets the model do with this entity, in words."""
+    dom = domain_of(entity["id"])
+    if dom == "light":
+        modes = entity.get("color_modes") or []
+        if modes == ["onoff"]:
+            return "turn_on, turn_off"
+        if "rgb" in modes:
+            return "turn_on (brightness_pct 1-100, rgb_color [r,g,b]), turn_off"
+        return "turn_on (brightness_pct 1-100), turn_off"
+    if dom == "climate":
+        parts = []
+        if "temperature" in entity:
+            t = entity["temperature"]
+            parts.append(f"set_temperature (temperature {t['min']}-{t['max']})")
+        if entity.get("hvac_modes"):
+            parts.append("set_hvac_mode (hvac_mode " + "/".join(map(str, entity["hvac_modes"])) + ")")
+        return ", ".join(parts)
+    if dom == "select":
+        return "select_option (option " + "/".join(map(str, entity.get("options", []))) + ")"
+    if dom == "sensor":
+        return f"value in {entity['unit']}" if entity.get("unit") else "value"
+    if dom == "binary_sensor":
+        return "state on/off"
+    parts = list(SIMPLE_SERVICES.get(dom, []))
+    if dom == "fan" and entity.get("preset_modes"):
+        parts.append("set_preset_mode (preset_mode " + "/".join(map(str, entity["preset_modes"])) + ")")
+    if dom == "cover" and "position" in entity:
+        p = entity["position"]
+        parts.append(f"set_cover_position (position {p['min']}-{p['max']})")
+    return ", ".join(parts)
+
+
+def system_prompt(registry: dict) -> str:
+    def line(e: dict) -> str:
+        return f'- {e["id"]} "{display_name(e)}": {capabilities(e)}'
+
+    entities = registry["entities"]
+    devices = [line(e) for e in entities if domain_of(e["id"]) not in READ_ONLY]
+    sensors = [line(e) for e in entities if domain_of(e["id"]) in READ_ONLY]
+    return (RULES
+            + "\nDevices you can control (id \"Turkish name\": services):\n" + "\n".join(devices)
+            + "\n\nSensors (read-only, only for automation triggers):\n" + "\n".join(sensors) + "\n")
+
+
+def build_messages(registry: dict, query: str, few_shot: bool = True) -> list[dict]:
+    messages = [{"role": "system", "content": system_prompt(registry)}]
+    if few_shot:
+        for example_query, output in EXAMPLES:
+            messages.append({"role": "user", "content": example_query})
+            messages.append({"role": "assistant", "content": compact(output)})
+    messages.append({"role": "user", "content": query})
+    return messages

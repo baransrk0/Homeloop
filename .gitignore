@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Model weights (large, never commit)
+models/
+*.gguf
+
+# OS
+.DS_Store

@@ -1,0 +1,6 @@
+# Python 3.10+
+
+# Registry YAML loading (tools/grammar_gen.py, demo/cli.py)
+pyyaml>=6.0
+
+# Not pip packages: llama.cpp (llama-server) on PATH for the demo, e.g. brew install llama.cpp

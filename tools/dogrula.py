@@ -1,7 +1,9 @@
 """Örnek çıktıları grammar'a karşı kontrol eder ve grammar'dan rastgele örnek üretir.
 
 Çalıştırma (Python 3.10+, ek paket gerekmez):
-    python3 dogrula.py
+    python3 tools/dogrula.py
+
+ornekler/ kök dizinde olmalı (repoda yok, ayrıca kopyalanır).
 """
 import json
 import random
@@ -10,8 +12,8 @@ from pathlib import Path
 
 from gbnf_testkit import matches, parse_gbnf, sample
 
-HERE = Path(__file__).parent
-grammar = parse_gbnf((HERE / "demo-home.gbnf").read_text(encoding="utf-8"))
+ROOT = Path(__file__).resolve().parent.parent
+grammar = parse_gbnf((ROOT / "grammars" / "demo-home.gbnf").read_text(encoding="utf-8"))
 
 
 def compact(obj) -> str:
@@ -33,9 +35,9 @@ def check(path: Path, expected: bool) -> int:
 
 
 print("Geçerli örnekler (grammar KABUL etmeli):")
-errors = check(HERE / "ornekler" / "gecerli.jsonl", True)
+errors = check(ROOT / "ornekler" / "gecerli.jsonl", True)
 print("\nGeçersiz örnekler (grammar REDDETMELİ):")
-errors += check(HERE / "ornekler" / "gecersiz.jsonl", False)
+errors += check(ROOT / "ornekler" / "gecersiz.jsonl", False)
 
 print("\nGrammar'dan rastgele 5 çıktı (seed 7):")
 rng = random.Random(7)
