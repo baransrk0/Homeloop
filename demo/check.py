@@ -8,6 +8,8 @@ action words in the request (homes/lexicon.yaml) and builds a grammar for this r
   device that is not in the named room                       -> only reject (unsupported_device)
 - nothing from the home at all                               -> only reject (out_of_scope)
 - a percent or degree value outside every candidate's range   -> only reject (unsupported_device)
+- a device or room but no action word of the lexicon ("ışığı fişekle") -> ask_action: no model call,
+  the caller asks the user what the word means (demo/dialog.py)
 - one device word that fits two or more devices of one domain, no room -> only clarify between them
 - otherwise                                                  -> only the devices that fit; sensors
   stay (automation triggers), clarify and reject stay; a trigger may hold "for" a time only when
@@ -53,8 +55,8 @@ def tokenize(text: str) -> list[str]:
 class Word:
     stems: tuple[str, ...]   # folded; each matches the start of one request word
     exact: bool              # trailing $ in the lexicon: whole words only
-    category: str            # room | kind | verb | unknown_device | unknown_room
-    target: str              # room id, kind or verb name ("" for unknown_*)
+    category: str            # room | kind | verb | action | unknown_device | unknown_room
+    target: str              # room id, kind, verb name or "action" ("" for unknown_*)
 
 
 @dataclass
@@ -72,10 +74,11 @@ class Mention:
 @dataclass
 class Plan:
     grammar: str                       # GBNF for this request
-    decision: str                      # narrowed | reject | clarify | out_of_scope
+    decision: str                      # narrowed | reject | clarify | out_of_scope | ask_action
     reason: str                        # one line for the user
     candidates: list[str] = field(default_factory=list)   # action entities the grammar allows
     mentions: list[Mention] = field(default_factory=list)
+    ask: str = ""                      # ask_action: the request's word the check could not read
 
 
 class Checker:
@@ -114,6 +117,7 @@ class Checker:
         words += [make(w, "kind", kind) for kind, spec in lexicon["kinds"].items()
                   for w in (spec or {}).get("words", [])]
         words += [make(w, "verb", verb) for verb, spec in lexicon.get("verbs", {}).items() for w in spec["words"]]
+        words += [make(w, "action", "action") for w in lexicon.get("actions", [])]
         words += [make(w, "unknown_device", "") for w in lexicon.get("unknown_devices", [])]
         words += [make(w, "unknown_room", "") for w in lexicon.get("unknown_rooms", [])]
         return words
@@ -215,6 +219,10 @@ class Checker:
             bad = out_of_range(query, allowed)
             if bad:
                 return self._reject("unsupported_device", f"{bad} is outside the range of {', '.join(ids)}", mentions)
+        if not any(m.category in ("action", "verb") for m in mentions):
+            word = unread_word(query, mentions)
+            return Plan("", "ask_action", f'no action word I know{f" (\"{word}\")" if word else ""} ⇒ ask the user',
+                        ids, mentions, ask=word)
         single = devices[0] if len(devices) == 1 else None
         if (single and not single.plural and self.room_of(single, mentions) is None
                 and len(ids) >= 2 and len({domain_of(i) for i in ids}) == 1):
@@ -224,10 +232,19 @@ class Checker:
             return Plan(f"root ::= {lit(output)}\n", "clarify",
                         f'"{single.text}" fits {len(ids)} devices and no room is given', ids, mentions)
 
+        found = " · ".join(f"{m.text}→{m.word.target}" for m in mentions)
+        return self._narrowed(query, allowed, found, mentions)
+
+    def narrow_to(self, query: str, ids: list[str]) -> Plan:
+        """The grammar for a request whose device the user named in a follow-up turn (demo/dialog.py)."""
+        allowed = [e for e in self.entities if e["id"] in ids]
+        return self._narrowed(query, allowed, "chosen by the user", self.find(query))
+
+    def _narrowed(self, query: str, allowed: list[dict], found: str, mentions: list[Mention]) -> Plan:
+        ids = [e["id"] for e in allowed]
         narrowed = dict(self.registry, entities=allowed + [e for e in self.entities
                                                            if domain_of(e["id"]) in READ_ONLY])
         shown = ", ".join(ids[:4]) + (f", … ({len(ids)} in all)" if len(ids) > 4 else "")
-        found = " · ".join(f"{m.text}→{m.word.target}" for m in mentions)
         hold = names_duration(query)
         return Plan(generate(narrowed, durations=hold), "narrowed",
                     f"{found} ⇒ only {shown}" + ("" if hold else " (no duration)"), ids, mentions)
@@ -284,6 +301,14 @@ def out_of_range(query: str, allowed: list[dict]) -> str | None:
         if ranges and not any(lo <= value <= hi for lo, hi in ranges):
             return f"{value}{unit}"
     return None
+
+
+def unread_word(query: str, mentions: list[Mention]) -> str:
+    """The last word no lexicon entry matched (Turkish puts the verb last); "" if there is none."""
+    covered = {m.start + k for m in mentions for k in range(len(m.word.stems))}
+    raw = tokenize(query)
+    rest = [t for i, t in enumerate(raw) if i not in covered and _leading_int(t) is None]
+    return tr_lower(rest[-1]) if rest else ""
 
 
 def names_duration(query: str) -> bool:

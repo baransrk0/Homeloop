@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import yaml  # noqa: E402
 
 from check import Checker, Plan  # noqa: E402
+from dialog import Pending, answer, question, start  # noqa: E402
 from gbnf_testkit import Grammar, GbnfSyntaxError, matches, parse_gbnf  # noqa: E402
 from grammar_gen import generate  # noqa: E402
 from llama_server import Client, Completion, LocalServer, ServerError  # noqa: E402
@@ -136,9 +137,12 @@ def resolve_model(arg: Path | None) -> Path:
 
 
 # ---------------------------------------------------------------- asking the model
-def ask(client: Client, setup: Setup, query: str, args: argparse.Namespace) -> Result:
+def ask(client: Client, setup: Setup, query: str, args: argparse.Namespace, plan: Plan | None = None) -> Result:
+    if plan is None and setup.checker:
+        plan = setup.checker.plan(query)
+    if plan is not None and plan.decision == "ask_action":  # the user is asked, not the model
+        return Result("", None, False, Completion("", "asked", 0.0, 0, 0, 0), plan)
     messages = build_messages(setup.registry, query, few_shot=not args.zero_shot)
-    plan = setup.checker.plan(query) if setup.checker else None
     grammar = None if args.no_grammar else (plan.grammar if plan else setup.grammar_text)
     completion = client.chat(messages, grammar,
                              max_tokens=args.max_tokens, temperature=args.temperature, seed=args.seed)
@@ -202,6 +206,7 @@ def repl(client: Client, setup: Setup, args: argparse.Namespace) -> int:
     check = "on" if setup.checker else "off"
     print(f"HomeLoop demo ({mode}, grammar: {grammar}, request check: {check}). "
           "Type a request; q or Ctrl-D quits.")
+    pending: Pending | None = None  # the question the last reply left open (demo/dialog.py)
     while True:
         try:
             query = input("homeloop> ").strip()
@@ -212,14 +217,30 @@ def repl(client: Client, setup: Setup, args: argparse.Namespace) -> int:
             continue
         if query in ("q", "quit", "exit"):
             return 0
+        plan = None
+        if pending:
+            turn = answer(setup.checker, pending, query)
+            pending = turn.pending
+            if turn.cancelled:
+                print("  iptal edildi")
+                continue
+            if pending:
+                print(f"  {question(pending, setup.names)}")
+                continue
+            query, plan = turn.query, turn.plan
         try:
-            r = ask(client, setup, query, args)
+            r = ask(client, setup, query, args, plan)
         except ServerError as e:
             print(f"  error: {e}")
             continue
+        if r.plan and r.plan.decision == "ask_action":
+            pending = start(r.plan, query, None)
+            print(f"  check: {r.plan.reason}")
+            print(f"  {question(pending, setup.names)}")
+            continue
         c = r.completion
         stats = [f"{c.seconds:.2f} s", f"{c.completion_tokens} tokens"]
-        if not r.grammar_ok:  # only possible with --no-grammar or a cut-off reply
+        if not r.grammar_ok:  # --no-grammar, a cut-off reply, or a check clarify with more than 2 options
             stats.append("⚠ not allowed by the home grammar")
         if c.finish_reason == "length":
             stats.append(f"cut off at --max-tokens {args.max_tokens}")
@@ -228,6 +249,10 @@ def repl(client: Client, setup: Setup, args: argparse.Namespace) -> int:
         print(r.text)
         print(f"  {describe(r.output, setup.names)}")
         print("  " + " · ".join(stats))
+        if setup.checker:
+            pending = start(r.plan, query, r.output)
+            if pending:
+                print(f"  {question(pending, setup.names)}")
 
 
 def batch(client: Client, setup: Setup, cases: list[dict], args: argparse.Namespace) -> int:

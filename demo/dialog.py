@@ -1,0 +1,117 @@
+"""The turn after the system asked something: which device, or what an unknown word means.
+
+The check knows what is missing, so the question needs no model, and neither does the reply: it is
+matched against a closed answer set (the options, or the lexicon's action words), like Home
+Assistant's ask_question. The pending question lives only in this session; it is never sent to the
+LLM (team decision 2026-11-27: no state in the prompt).
+
+- device: the reply names a room or kind ("salon", "banyodaki") or an option number ("2").
+  One device left -> the request runs again narrowed to it; fewer but several -> ask again
+  between them.
+- action: the reply holds an action word ("kapat") -> it replaces the unknown word in the
+  request, which then goes through the check again. A reply that names a device or room
+  ("Televizyonu aç") is a new request instead.
+- "iptal" drops the question. A reply that matches nothing asks again once; a second miss is
+  treated as a new request.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+from check import WHOLE_HOUSE, Checker, Plan, fold, tokenize, tr_lower
+
+CANCEL = ("iptal", "vazgec", "bosver", "cancel")
+MAX_TRIES = 2
+
+
+@dataclass(frozen=True)
+class Pending:
+    query: str                   # the request that raised the question
+    slot: str                    # device | action
+    options: tuple[str, ...]     # device: entity ids to choose from
+    word: str = ""               # action: the word the check could not read
+    tries: int = 0               # replies that matched nothing so far
+
+
+@dataclass(frozen=True)
+class Turn:
+    query: str                   # the request to run now
+    plan: Plan | None            # what to run; None when still asking or cancelled
+    pending: Pending | None      # the question still open, if any
+    cancelled: bool = False
+
+
+def start(plan: Plan | None, query: str, output: dict | None) -> Pending | None:
+    """The question this result leaves open, if any."""
+    if plan is not None and plan.decision == "ask_action":
+        return Pending(query, "action", (), plan.ask)
+    if output is not None and output.get("kind") == "clarify" and output.get("options"):
+        return Pending(query, "device", tuple(map(str, output["options"])))
+    return None
+
+
+def question(pending: Pending, names: dict[str, str]) -> str:
+    if pending.slot == "action":
+        what = f'"{pending.word}" ne demek?' if pending.word else "Ne yapmamı istiyorsun?"
+        return f"{what} Örneğin: aç, kapat, ayarla, yap. (iptal: vazgeç)"
+    listed = "  ".join(f"{i}) {names.get(o, o)}" for i, o in enumerate(pending.options, 1))
+    return f"Hangisi? {listed}  (oda adı ya da numara; iptal: vazgeç)"
+
+
+def answer(checker: Checker, pending: Pending, reply: str) -> Turn:
+    tokens = [fold(t) for t in tokenize(reply)]
+    if any(t.startswith(CANCEL) for t in tokens):
+        return Turn(pending.query, None, None, cancelled=True)
+    if pending.slot == "action":
+        return _action(checker, pending, reply)
+    return _device(checker, pending, reply, tokens)
+
+
+def _action(checker: Checker, pending: Pending, reply: str) -> Turn:
+    mentions = checker.find(reply)
+    if any(m.category in ("kind", "room") for m in mentions):  # "Televizyonu aç": a request of its own
+        return Turn(reply, checker.plan(reply), None)
+    if any(m.category in ("action", "verb") for m in mentions):
+        query = _swap_word(pending.query, pending.word, reply) if pending.word else f"{pending.query} {reply}"
+        return Turn(query, checker.plan(query), None)
+    return _miss(checker, pending, reply)
+
+
+def _device(checker: Checker, pending: Pending, reply: str, tokens: list[str]) -> Turn:
+    chosen = _by_number(pending.options, tokens) or _by_words(checker, pending.options, reply)
+    if len(chosen) == 1:
+        return Turn(pending.query, checker.narrow_to(pending.query, list(chosen)), None)
+    if 1 < len(chosen) < len(pending.options):
+        return Turn(pending.query, None, Pending(pending.query, "device", chosen))
+    return _miss(checker, pending, reply)
+
+
+def _miss(checker: Checker, pending: Pending, reply: str) -> Turn:
+    if pending.tries + 1 < MAX_TRIES:
+        return Turn(pending.query, None, replace(pending, tries=pending.tries + 1))
+    return Turn(reply, checker.plan(reply), None)  # asked twice: take the reply as a new request
+
+
+def _by_number(options: tuple[str, ...], tokens: list[str]) -> tuple[str, ...]:
+    if len(tokens) == 1 and tokens[0].isdigit() and 1 <= int(tokens[0]) <= len(options):
+        return (options[int(tokens[0]) - 1],)
+    return ()
+
+
+def _by_words(checker: Checker, options: tuple[str, ...], reply: str) -> tuple[str, ...]:
+    """The options the reply's room and device words fit; () when it names neither."""
+    mentions = checker.find(reply)
+    rooms = {m.word.target for m in mentions if m.category == "room"}
+    kinds = [m.word.target for m in mentions if m.category == "kind"]
+    if not (rooms or kinds):
+        return ()
+    by_id = {e["id"]: e for e in checker.entities}
+    return tuple(o for o in options
+                 if (not rooms or by_id[o]["room"] in rooms | {WHOLE_HOUSE})
+                 and (not kinds or any(checker.is_kind(by_id[o]["kind"], k) for k in kinds)))
+
+
+def _swap_word(query: str, word: str, reply: str) -> str:
+    """The request with its unread word replaced by the reply: "ışığı fişekle" + "kapat"."""
+    out = [reply if tr_lower(tok.strip(".,!?")) == word else tok for tok in query.split()]
+    return " ".join(out)

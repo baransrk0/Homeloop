@@ -42,8 +42,22 @@ Grammar tek başına sadece biçimi garanti eder: evdeki her cihaz her istek iç
 | Evde olmayan cihaz/oda ("kahve makinesi", "garaj"), sadece sensör olan cihaz ("buzdolabı"), odada olmayan cihaz ("salondaki fırın") | Sadece `reject` (`unsupported_device`) yazılabilir |
 | Evle ilgili hiçbir kelime yok ("Yarın hava nasıl olacak?") | Sadece `reject` (`out_of_scope`) |
 | Yüzde veya derece değeri hiçbir aday cihazın aralığına girmiyor ("Salon ışığını yüzde 150 yap", "Kombiyi 35 dereceye çıkar"). Grammar bu değeri sessizce 15'e, 30'a keserdi | Sadece `reject` (`unsupported_device`). İstekte sensör varsa sayı bir eşik olabilir, kontrol edilmez |
+| Cihaz ya da oda var ama tanınan bir eylem kelimesi yok ("Işığı fişekle", "Salon ışığını zıpla"; liste `homes/lexicon.yaml` → `actions`) | Model çağrılmaz, kullanıcıya sorulur: "fişekle" ne demek? Model aksi halde bazen reddediyor, bazen ışığı yüzde 100 açıyordu |
 | Tek cihaz kelimesi, oda yok, aynı türden iki ya da daha fazla cihaza uyuyor ("Panjuru kapat", "Işığı kapat") | Sadece `clarify` (bu cihazlar arasında). Model aksi halde 12 ışıktan birini tahmin ediyordu |
 | Diğer durumlar | Sadece isteğe uyan cihazlar yazılabilir; sensörler (otomasyon tetikleyicileri), `clarify` ve `reject` kalır. İstek bir süre söylemiyorsa ("5 dakika", "yarım saat") trigger'larda `"for"` yazılamaz |
+
+Soru sorulduğunda sistem cevabı bekler (`demo/dialog.py`). Cevap modele gitmez, seçeneklerle eşleştirilir: oda adı ya da numara ("salon", "2") cihazı seçer, eylem kelimesi ("kapat") bilinmeyen kelimenin yerine geçer, "iptal" soruyu kapatır. Cihaz ya da oda adı geçen bir cevap ("Televizyonu aç") yeni bir istek sayılır; iki kez eşleşmeyen cevap da yeni istek olur. Bekleyen soru sadece oturumda tutulur, LLM'e gönderilmez.
+
+```
+homeloop> ışığı fişekle
+  "fişekle" ne demek? Örneğin: aç, kapat, ayarla, yap. (iptal: vazgeç)
+homeloop> kapat
+  Hangisi? 1) Salon ışığı  2) Salon RGB şerit LED  3) Mutfak ışığı  ...  12) Bahçe aydınlatması
+homeloop> salon
+  Hangisi? 1) Salon ışığı  2) Salon RGB şerit LED
+homeloop> 1
+{"kind":"command","actions":[{"op":"light.turn_off","entity":"light.living_room"}]}
+```
 
 `--no-check` kontrolü kapatır (tam grammar ile karşılaştırma için).
 
@@ -92,9 +106,10 @@ Testler (model gerekmez): `.venv/bin/python -m pip install -r requirements-dev.t
 | `demo/cli.py` | Demo CLI: etkileşimli mod ve `--batch` ölçüm modu |
 | `demo/prompt.py` | Modele giden prompt: kurallar, cihaz listesi, örnekler |
 | `demo/check.py` | İstek kontrolü: grammar'ı her istek için daraltır |
+| `demo/dialog.py` | Sorulan sorunun cevabını eşleştirir (hangi cihaz, bilinmeyen kelime ne demek) |
 | `homes/lexicon.yaml` | Kontrolün cihaz/oda/eylem kelimeleri (Türkçe + İngilizce) |
 | `demo/cases.jsonl` | Batch modu için 35 test isteği ve beklenen çıktıları |
-| `tests/test_check.py` | İstek kontrolünün testleri |
+| `tests/test_check.py`, `tests/test_dialog.py` | İstek kontrolünün ve takip sorusunun testleri |
 
 ## Nasıl çalışır
 

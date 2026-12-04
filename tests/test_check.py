@@ -51,8 +51,12 @@ GOLDEN = [
     ("Panjuru kapat", "clarify", ["cover.living_room_blind", "cover.bedroom_blind"]),
     ("Prizi kapat", "clarify", ["switch.living_room_plug", "switch.kids_room_plug"]),
     # one device word, more than two devices of one domain, no room: still a question, never a guess
-    ("Işığı öldür", "clarify", None),
+    ("Işığı kapat", "clarify", None),
     ("Lambayı söndür", "clarify", None),
+    # no action word the home knows: ask what it means, never let the model guess
+    ("Işığı öldür", "ask_action", None),
+    ("ışığı fişekle", "ask_action", None),
+    ("Salon ışığını zıpla", "ask_action", None),
     # not in the home / cannot be switched / wrong room
     ("Salondaki buzdolabını kapat", "reject", []),
     ("Close the refrigerator", "reject", []),
@@ -83,7 +87,10 @@ def test_decision(query: str, decision: str, candidates: list[str] | None) -> No
     assert plan.decision == decision, plan.reason
     if candidates is not None:
         assert sorted(plan.candidates) == sorted(candidates), plan.reason
-    parse_gbnf(plan.grammar)  # every narrowed grammar is valid GBNF
+    if decision == "ask_action":
+        assert plan.grammar == ""  # no model call: the user is asked
+    else:
+        parse_gbnf(plan.grammar)  # every narrowed grammar is valid GBNF
 
 
 @pytest.mark.parametrize("case", [json.loads(line) for line in
@@ -116,3 +123,18 @@ HOLD = '{"kind":"automation","triggers":[{"type":"state","entity":"binary_sensor
 def test_for_only_when_the_request_names_a_duration(query: str, allows_for: bool) -> None:
     plan = CHECKER.plan(query)
     assert matches(parse_gbnf(plan.grammar), HOLD) is allows_for, plan.reason
+
+
+@pytest.mark.parametrize("query,word", [("ışığı fişekle", "fişekle"), ("Salon ışığını zıpla", "zıpla"),
+                                        ("Salon ışığı", "")])
+def test_ask_action_names_the_word_it_could_not_read(query: str, word: str) -> None:
+    plan = CHECKER.plan(query)
+    assert (plan.decision, plan.ask) == ("ask_action", word)
+
+
+def test_narrow_to_allows_only_the_chosen_device() -> None:
+    plan = CHECKER.narrow_to("Işığı kapat", ["light.bathroom"])
+    grammar = parse_gbnf(plan.grammar)
+    assert plan.candidates == ["light.bathroom"]
+    assert matches(grammar, '{"kind":"command","actions":[{"op":"light.turn_off","entity":"light.bathroom"}]}')
+    assert not matches(grammar, '{"kind":"command","actions":[{"op":"light.turn_off","entity":"light.kitchen"}]}')
