@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 
-from grammar_gen import SIMPLE_SERVICES, domain_of
+from grammar_gen import DOMAIN_STATES, SIMPLE_SERVICES, domain_of
 
 READ_ONLY = ("sensor", "binary_sensor")
 
@@ -19,11 +19,17 @@ Output kinds:
    {"kind":"command","actions":[ACTION, ...]}   (1 to 4 actions)
    ACTION = {"op":"<domain>.<service>","entity":"<device id>"}, plus "params":{...} when the service takes a value.
 2. automation, when the request names a time, a sun event or another device's state ("her gün 07:00'de", "gün batımında", "hareket olunca"):
-   {"kind":"automation","triggers":[TRIGGER, ...],"actions":[ACTION, ...]}
+   {"kind":"automation","triggers":[TRIGGER, ...],"conditions":[CONDITION, ...],"actions":[ACTION, ...]}
    TRIGGER = {"type":"time","at":"HH:MM"} (optional "weekdays":["mon",...])
            | {"type":"sun","event":"sunrise"} or "sunset"
            | {"type":"state","entity":"<device id>","to":"<state>"}
            | {"type":"numeric_state","entity":"<sensor id>","above":<number>} (or "below")
+   A state or numeric_state trigger takes "for":"HH:MM:SS" when it must hold that long ("10 dakika hareket olmazsa").
+   Several triggers mean "any of them". "conditions" is optional (0 to 3) and means "only if all of them hold",
+   for "-sa/-se" and "sonra/önce" parts that are not the event itself ("gün batımından sonra hareket olursa"):
+   CONDITION = {"type":"sun","after":"sunset"} (or "before", "sunrise")
+             | {"type":"state","entity":"<device id>","state":"<state>"}
+             | {"type":"numeric_state","entity":"<sensor id>","above":<number>} (or "below")
 3. clarify, when the request fits two devices of the same type and does not say which one:
    {"kind":"clarify","options":["<device id>","<device id>"]}
 4. reject:
@@ -36,6 +42,8 @@ Rules:
 - Climate devices have no turn_on/turn_off: use set_hvac_mode with "heat", "cool" or "off".
 - Param names: brightness_pct and position (percent), temperature (°C, whole number), rgb_color [r,g,b],
   hvac_mode, preset_mode, option.
+- A value outside a device's listed range (yüzde 150, 40 derece on a 16-30 device): reject with
+  "unsupported_device". Never round, cut or clamp it into the range.
 """
 
 # Teach the output shapes. Keep these off the devices and phrasings in demo/cases.jsonl,
@@ -60,6 +68,17 @@ EXAMPLES: list[tuple[str, dict]] = [
      {"kind": "automation",
       "triggers": [{"type": "state", "entity": "binary_sensor.entrance_motion", "to": "on"}],
       "actions": [{"op": "light.turn_on", "entity": "light.entrance_door"}]}),
+    ("Tuvalet kapısı 15 dakika açık kalırsa tuvalet ışığını kapat",
+     {"kind": "automation",
+      "triggers": [{"type": "state", "entity": "binary_sensor.toilet_door", "to": "on", "for": "00:15:00"}],
+      "actions": [{"op": "light.turn_off", "entity": "light.toilet"}]}),
+    ("Gün batımından sonra balkon kapısı açılırsa balkon ışığını aç",
+     {"kind": "automation",
+      "triggers": [{"type": "state", "entity": "binary_sensor.balcony_door", "to": "on"}],
+      "conditions": [{"type": "sun", "after": "sunset"}],
+      "actions": [{"op": "light.turn_on", "entity": "light.balcony"}]}),
+    ("Çocuk odası ışığını yüzde 120 yap",
+     {"kind": "reject", "reason": "unsupported_device"}),
     ("Kamerayı kapat",
      {"kind": "clarify", "options": ["camera.entrance", "camera.garden"]}),
     ("Garaj kapısını aç",
@@ -118,9 +137,27 @@ def system_prompt(registry: dict) -> str:
     entities = registry["entities"]
     devices = [line(e) for e in entities if domain_of(e["id"]) not in READ_ONLY]
     sensors = [line(e) for e in entities if domain_of(e["id"]) in READ_ONLY]
-    return (RULES
+    return (RULES + state_values(entities)
             + "\nDevices you can control (id \"Turkish name\": services):\n" + "\n".join(devices)
-            + "\n\nSensors (read-only, only for automation triggers):\n" + "\n".join(sensors) + "\n")
+            + "\n\nSensors (read-only, only for automation triggers and conditions):\n" + "\n".join(sensors) + "\n")
+
+
+def state_values(entities: list[dict]) -> str:
+    """The "to" / "state" values the grammar allows per domain, in the generator's order."""
+    present = {domain_of(e["id"]) for e in entities}
+    rows = []
+    for dom, base in DOMAIN_STATES.items():
+        if dom not in present:
+            continue
+        values = list(base)
+        if dom == "climate":  # the generator appends each climate entity's own hvac modes
+            values += [str(m) for e in entities if domain_of(e["id"]) == dom
+                       for m in e.get("hvac_modes", []) if str(m) not in values]
+            values = list(dict.fromkeys(values))
+        rows.append(f"  {dom}: {', '.join(values)}")
+    if "select" in present:
+        rows.append("  select: that entity's options")
+    return "\nState values for \"to\" and \"state\":\n" + "\n".join(rows) + "\n"
 
 
 def build_messages(registry: dict, query: str, few_shot: bool = True) -> list[dict]:
