@@ -57,6 +57,21 @@ GOLDEN = [
     ("Işığı öldür", "ask_action", None),
     ("ışığı fişekle", "ask_action", None),
     ("Salon ışığını zıpla", "ask_action", None),
+    # the action decides which devices a word can mean: "aç" fits the lock and the opener, "kilitle" the lock
+    ("Kapıyı aç", "clarify", ["lock.front_door", "cover.front_door_opener"]),
+    ("Kapıyı kilitle", "narrowed", None),
+    # "açık" is a state, not "aç": the door is the trigger here, not something to open
+    ("Ön kapı 2 dakika açık kalırsa alarmı çaldır", "narrowed", None),
+    # a value is an action of its own: "set it to 50%"
+    ("Salon ışığı yüzde 50", "narrowed", ["light.living_room", "light.living_room_strip"]),
+    # an action but nothing to act on: ask what, do not call it out of scope
+    ("Her şeyi kapat", "ask_target", []),
+    ("Evi kapat", "ask_target", []),
+    # a question about state: no query kind yet, so nothing may be switched ("açık" is not "aç")
+    ("Işıklar açık mı", "reject", []),
+    ("Kapı kilitli mi?", "reject", []),
+    # a polite request is not a question
+    ("Salon ışığını açar mısın", "narrowed", ["light.living_room", "light.living_room_strip"]),
     # not in the home / cannot be switched / wrong room
     ("Salondaki buzdolabını kapat", "reject", []),
     ("Close the refrigerator", "reject", []),
@@ -87,7 +102,7 @@ def test_decision(query: str, decision: str, candidates: list[str] | None) -> No
     assert plan.decision == decision, plan.reason
     if candidates is not None:
         assert sorted(plan.candidates) == sorted(candidates), plan.reason
-    if decision == "ask_action":
+    if decision.startswith("ask_"):
         assert plan.grammar == ""  # no model call: the user is asked
     else:
         parse_gbnf(plan.grammar)  # every narrowed grammar is valid GBNF
@@ -138,3 +153,9 @@ def test_narrow_to_allows_only_the_chosen_device() -> None:
     assert plan.candidates == ["light.bathroom"]
     assert matches(grammar, '{"kind":"command","actions":[{"op":"light.turn_off","entity":"light.bathroom"}]}')
     assert not matches(grammar, '{"kind":"command","actions":[{"op":"light.turn_off","entity":"light.kitchen"}]}')
+
+
+def test_an_ambiguous_device_next_to_a_clear_one_is_asked_and_the_clear_one_kept() -> None:
+    plan = CHECKER.plan("Işığı aç ve klimayı kapat")
+    assert plan.decision == "clarify"
+    assert len(plan.candidates) == 12 and plan.keep == ["climate.living_room"]

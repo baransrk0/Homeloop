@@ -8,9 +8,13 @@ action words in the request (homes/lexicon.yaml) and builds a grammar for this r
   device that is not in the named room                       -> only reject (unsupported_device)
 - nothing from the home at all                               -> only reject (out_of_scope)
 - a percent or degree value outside every candidate's range   -> only reject (unsupported_device)
-- a device or room but no action word of the lexicon ("ışığı fişekle") -> ask_action: no model call,
+- a question about state ("kapı kilitli mi")                 -> only reject (out_of_scope): no query kind yet
+- an action word but no device or room ("her şeyi kapat")     -> ask_target: no model call, ask what
+- a device or room but no action word or value ("ışığı fişekle") -> ask_action: no model call,
   the caller asks the user what the word means (demo/dialog.py)
-- one device word that fits two or more devices of one domain, no room -> only clarify between them
+- a singular device word with no room that two or more devices can act on (given the action word:
+  "kapıyı aç" = unlock or open, "kapıyı kilitle" = lock only) -> only clarify between them; the
+  other devices of the request are kept for the next turn (Plan.keep)
 - otherwise                                                  -> only the devices that fit; sensors
   stay (automation triggers), clarify and reject stay; a trigger may hold "for" a time only when
   the request names a duration ("5 dakika")
@@ -24,7 +28,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from grammar_gen import domain_of, generate, lit
+from grammar_gen import SIMPLE_SERVICES, domain_of, generate, lit
 
 READ_ONLY = ("sensor", "binary_sensor")
 WHOLE_HOUSE = "all"
@@ -35,6 +39,9 @@ _PERCENT_BEFORE, _PERCENT_AFTER, _DEGREE_AFTER = ("yuzde",), ("percent",), ("der
 # A duration is a number followed by a unit. "saat" counts only after a number: "saat 9'da" is a clock time.
 _DURATION_UNITS = ("dakika", "saniye", "minute", "second", "hour")
 _COUNT_WORDS = ("bir", "iki", "uc", "dort", "bes", "alti", "yedi", "sekiz", "dokuz", "on", "yarim", "birkac")
+# The question particle as its own word ("kapı kilitli mi"). "mısın" is left out: "açar mısın" is a request.
+# There is no query kind yet, and "açık" starts like "aç", so a question could switch a light on (2026-12-04).
+_QUESTION_PARTICLES = ("mi", "mu")
 
 
 def tr_lower(text: str) -> str:
@@ -55,8 +62,8 @@ def tokenize(text: str) -> list[str]:
 class Word:
     stems: tuple[str, ...]   # folded; each matches the start of one request word
     exact: bool              # trailing $ in the lexicon: whole words only
-    category: str            # room | kind | verb | action | unknown_device | unknown_room
-    target: str              # room id, kind, verb name or "action" ("" for unknown_*)
+    category: str            # room | kind | verb | action | state | unknown_device | unknown_room
+    target: str              # room id, kind, verb name or action group ("" for state and unknown_*)
 
 
 @dataclass
@@ -74,11 +81,12 @@ class Mention:
 @dataclass
 class Plan:
     grammar: str                       # GBNF for this request
-    decision: str                      # narrowed | reject | clarify | out_of_scope | ask_action
+    decision: str                      # narrowed | reject | clarify | out_of_scope | ask_action | ask_target
     reason: str                        # one line for the user
     candidates: list[str] = field(default_factory=list)   # action entities the grammar allows
     mentions: list[Mention] = field(default_factory=list)
-    ask: str = ""                      # ask_action: the request's word the check could not read
+    ask: str = ""                      # ask_action: the word the check could not read; ask_target: the action
+    keep: list[str] = field(default_factory=list)   # clarify: the request's other devices, for the next turn
 
 
 class Checker:
@@ -87,6 +95,9 @@ class Checker:
         self.entities: list[dict] = registry["entities"]
         self.parents: dict[str, str | None] = {k: (v or {}).get("is") for k, v in lexicon["kinds"].items()}
         self.verb_kinds: dict[str, list[str]] = {k: v["kinds"] for k, v in lexicon.get("verbs", {}).items()}
+        # action group -> the services it can mean; None = any (lexicon "actions")
+        self.action_services: dict[str, set[str] | None] = {
+            k: (set(v["services"]) if v.get("services") else None) for k, v in lexicon.get("actions", {}).items()}
         self._validate(lexicon)
         self.words = self._words(lexicon)
 
@@ -117,7 +128,9 @@ class Checker:
         words += [make(w, "kind", kind) for kind, spec in lexicon["kinds"].items()
                   for w in (spec or {}).get("words", [])]
         words += [make(w, "verb", verb) for verb, spec in lexicon.get("verbs", {}).items() for w in spec["words"]]
-        words += [make(w, "action", "action") for w in lexicon.get("actions", [])]
+        words += [make(w, "action", group) for group, spec in lexicon.get("actions", {}).items()
+                  for w in spec["words"]]
+        words += [make(w, "state", "") for w in lexicon.get("states", [])]
         words += [make(w, "unknown_device", "") for w in lexicon.get("unknown_devices", [])]
         words += [make(w, "unknown_room", "") for w in lexicon.get("unknown_rooms", [])]
         return words
@@ -182,11 +195,19 @@ class Checker:
         devices = [m for m in mentions if m.category == "kind"]
         verbs = [m for m in mentions if m.category == "verb"]
         rooms = [m for m in mentions if m.category == "room"]
+        actions = [m for m in mentions if m.category == "action"]
+        if any(fold(t) in _QUESTION_PARTICLES for t in tokenize(query)):
+            return self._reject("out_of_scope", "a question about the home's state: no query kind yet",
+                                mentions, decision="reject")
         if not (devices or verbs or rooms):
+            if actions:
+                return Plan("", "ask_target", f'"{actions[-1].text}" but no device or room ⇒ ask the user',
+                            [], mentions, ask=actions[-1].text)
             return self._reject("out_of_scope", "no device, room or action of this home in the request",
                                 mentions, decision="out_of_scope")
 
         allowed: list[dict] = []
+        unplaced: list[tuple[Mention, list[dict]]] = []   # singular device words with no room, and their fits
         if devices:
             for d in devices:
                 room = self.room_of(d, mentions)
@@ -196,6 +217,8 @@ class Checker:
                     return self._reject("unsupported_device",
                                         f"no {d.word.target} (\"{d.text}\"){where} in this home", mentions)
                 allowed += [e for e in fits if domain_of(e["id"]) not in READ_ONLY]
+                if room is None and not d.plural:
+                    unplaced.append((d, fits))
             if not allowed:
                 names = ", ".join(f"{d.word.target} (\"{d.text}\")" for d in devices)
                 return self._reject("unsupported_device", f"{names}: only a sensor here, nothing to switch", mentions)
@@ -219,18 +242,21 @@ class Checker:
             bad = out_of_range(query, allowed)
             if bad:
                 return self._reject("unsupported_device", f"{bad} is outside the range of {', '.join(ids)}", mentions)
-        if not any(m.category in ("action", "verb") for m in mentions):
+        if not (actions or verbs or values(query)):
             word = unread_word(query, mentions)
             return Plan("", "ask_action", f'no action word I know{f" (\"{word}\")" if word else ""} ⇒ ask the user',
                         ids, mentions, ask=word)
-        single = devices[0] if len(devices) == 1 else None
-        if (single and not single.plural and self.room_of(single, mentions) is None
-                and len(ids) >= 2 and len({domain_of(i) for i in ids}) == 1):
-            # Any count, not just two: with 12 lights and no room the model otherwise picks one by
-            # position or few-shot copying ("ışığı öldür" -> light.bathroom, 2026-12-04).
-            output = '{"kind":"clarify","options":["' + '","'.join(ids) + '"]}'
-            return Plan(f"root ::= {lit(output)}\n", "clarify",
-                        f'"{single.text}" fits {len(ids)} devices and no room is given', ids, mentions)
+        wanted = self._services(actions)
+        for d, fits in unplaced:
+            # Any count and any domain: with 12 lights and no room the model picked one by few-shot
+            # copying ("ışığı öldür" -> light.bathroom), and "kapıyı aç" unlocked the door (2026-12-04).
+            options = [e["id"] for e in fits if domain_of(e["id"]) not in READ_ONLY
+                       and (wanted is None or wanted & services_of(e))]
+            if len(options) >= 2:
+                output = '{"kind":"clarify","options":["' + '","'.join(options) + '"]}'
+                return Plan(f"root ::= {lit(output)}\n", "clarify",
+                            f'"{d.text}" fits {len(options)} devices and no room is given', options, mentions,
+                            keep=[i for i in ids if i not in options])
 
         found = " · ".join(f"{m.text}→{m.word.target}" for m in mentions)
         return self._narrowed(query, allowed, found, mentions)
@@ -248,6 +274,13 @@ class Checker:
         hold = names_duration(query)
         return Plan(generate(narrowed, durations=hold), "narrowed",
                     f"{found} ⇒ only {shown}" + ("" if hold else " (no duration)"), ids, mentions)
+
+    def _services(self, actions: list[Mention]) -> set[str] | None:
+        """The services the request's action words can mean; None when any (no word, or a "set" word)."""
+        groups = [self.action_services.get(a.word.target) for a in actions]
+        if not groups or any(g is None for g in groups):
+            return None
+        return set().union(*groups)
 
     def _is_sensor_word(self, m: Mention) -> bool:
         return m.category == "kind" and any(
@@ -282,9 +315,10 @@ def _value_range(entity: dict, unit: str) -> tuple[int, int] | None:
     return None
 
 
-def out_of_range(query: str, allowed: list[dict]) -> str | None:
-    """'150%' when a percent or degree value in the request fits none of the candidates that take one."""
+def values(query: str) -> list[tuple[int, str]]:
+    """The percent and degree values in the request: "yüzde 50" -> [(50, "%")]."""
     tokens = [fold(t) for t in tokenize(query)]
+    found = []
     for i, tok in enumerate(tokens):
         value = _leading_int(tok)
         if value is None:
@@ -292,15 +326,33 @@ def out_of_range(query: str, allowed: list[dict]) -> str | None:
         before = tokens[i - 1] if i else ""
         after = tokens[i + 1] if i + 1 < len(tokens) else ""
         if before in _PERCENT_BEFORE or after.startswith(_PERCENT_AFTER) or f"%{value}" in query or f"{value}%" in query:
-            unit = "%"
+            found.append((value, "%"))
         elif after.startswith(_DEGREE_AFTER):
-            unit = "°"
-        else:
-            continue
+            found.append((value, "°"))
+    return found
+
+
+def out_of_range(query: str, allowed: list[dict]) -> str | None:
+    """'150%' when a percent or degree value in the request fits none of the candidates that take one."""
+    for value, unit in values(query):
         ranges = [r for r in (_value_range(e, unit) for e in allowed) if r]
         if ranges and not any(lo <= value <= hi for lo, hi in ranges):
             return f"{value}{unit}"
     return None
+
+
+def services_of(entity: dict) -> set[str]:
+    """The services the grammar lets this entity take (grammar_gen.py)."""
+    dom = domain_of(entity["id"])
+    if dom == "light":
+        return {"turn_on", "turn_off"}
+    if dom == "climate":
+        return {"set_hvac_mode"} | ({"set_temperature"} if "temperature" in entity else set())
+    if dom == "select":
+        return {"select_option"}
+    extra = {"set_preset_mode"} if entity.get("preset_modes") else set()
+    extra |= {"set_cover_position"} if dom == "cover" and "position" in entity else set()
+    return set(SIMPLE_SERVICES.get(dom, [])) | extra
 
 
 def unread_word(query: str, mentions: list[Mention]) -> str:

@@ -42,8 +42,10 @@ Grammar tek başına sadece biçimi garanti eder: evdeki her cihaz her istek iç
 | Evde olmayan cihaz/oda ("kahve makinesi", "garaj"), sadece sensör olan cihaz ("buzdolabı"), odada olmayan cihaz ("salondaki fırın") | Sadece `reject` (`unsupported_device`) yazılabilir |
 | Evle ilgili hiçbir kelime yok ("Yarın hava nasıl olacak?") | Sadece `reject` (`out_of_scope`) |
 | Yüzde veya derece değeri hiçbir aday cihazın aralığına girmiyor ("Salon ışığını yüzde 150 yap", "Kombiyi 35 dereceye çıkar"). Grammar bu değeri sessizce 15'e, 30'a keserdi | Sadece `reject` (`unsupported_device`). İstekte sensör varsa sayı bir eşik olabilir, kontrol edilmez |
-| Cihaz ya da oda var ama tanınan bir eylem kelimesi yok ("Işığı fişekle", "Salon ışığını zıpla"; liste `homes/lexicon.yaml` → `actions`) | Model çağrılmaz, kullanıcıya sorulur: "fişekle" ne demek? Model aksi halde bazen reddediyor, bazen ışığı yüzde 100 açıyordu |
-| Tek cihaz kelimesi, oda yok, aynı türden iki ya da daha fazla cihaza uyuyor ("Panjuru kapat", "Işığı kapat") | Sadece `clarify` (bu cihazlar arasında). Model aksi halde 12 ışıktan birini tahmin ediyordu |
+| Durum sorusu ("Kapı kilitli mi", "Işıklar açık mı?") | Sadece `reject` (`out_of_scope`): henüz soru türü yok. Önceden "açık" kelimesi "aç" sanılıp ışık açılabiliyordu |
+| Eylem var ama cihaz ya da oda yok ("Her şeyi kapat", "Evi kapat") | Model çağrılmaz, sorulur: neyi? |
+| Cihaz ya da oda var ama ne tanınan bir eylem kelimesi ne bir değer var ("Işığı fişekle", "Salon ışığını zıpla"; liste `homes/lexicon.yaml` → `actions`) | Model çağrılmaz, sorulur: "fişekle" ne demek? Model aksi halde bazen reddediyor, bazen ışığı yüzde 100 açıyordu |
+| Tekil cihaz kelimesi, oda yok, eylemi yapabilen iki ya da daha fazla cihaz var ("Işığı kapat": 12 ışık, "Kapıyı aç": kilit ya da kapı açıcı; "Kapıyı kilitle" sadece kilide uyar, sorulmaz) | Sadece `clarify` (bu cihazlar arasında). İstekteki diğer cihazlar cevaptan sonra geri gelir ("Işığı aç ve klimayı kapat"). Model aksi halde ışığı tahmin ediyor, kapının kilidini sormadan açıyordu |
 | Diğer durumlar | Sadece isteğe uyan cihazlar yazılabilir; sensörler (otomasyon tetikleyicileri), `clarify` ve `reject` kalır. İstek bir süre söylemiyorsa ("5 dakika", "yarım saat") trigger'larda `"for"` yazılamaz |
 
 Soru sorulduğunda sistem cevabı bekler (`demo/dialog.py`). Cevap modele gitmez, seçeneklerle eşleştirilir: oda adı ya da numara ("salon", "2") cihazı seçer, eylem kelimesi ("kapat") bilinmeyen kelimenin yerine geçer, "iptal" soruyu kapatır. Cihaz ya da oda adı geçen bir cevap ("Televizyonu aç") yeni bir istek sayılır; iki kez eşleşmeyen cevap da yeni istek olur. Bekleyen soru sadece oturumda tutulur, LLM'e gönderilmez.
@@ -65,6 +67,7 @@ Diğer modlar (seçenekler `demo/cli.py`'ye aynen geçer):
 
 ```bash
 ./start.sh --batch demo/cases.jsonl              # 35 test isteği: tür / işlem / cihaz / tam JSON doğruluğu
+./start.sh --dialogs demo/dialog_cases.jsonl     # 33 çok turlu konuşma: soru, cevap, iptal, son komut
 ./start.sh --batch demo/cases.jsonl --no-check   # istek kontrolü kapalı
 ./start.sh --batch demo/cases.jsonl --zero-shot  # prompt'ta örnek olmadan
 ./start.sh --batch demo/cases.jsonl --no-grammar # grammar kapalı, karşılaştırma için
@@ -106,7 +109,8 @@ Testler (model gerekmez): `.venv/bin/python -m pip install -r requirements-dev.t
 | `demo/cli.py` | Demo CLI: etkileşimli mod ve `--batch` ölçüm modu |
 | `demo/prompt.py` | Modele giden prompt: kurallar, cihaz listesi, örnekler |
 | `demo/check.py` | İstek kontrolü: grammar'ı her istek için daraltır |
-| `demo/dialog.py` | Sorulan sorunun cevabını eşleştirir (hangi cihaz, bilinmeyen kelime ne demek) |
+| `demo/dialog.py` | Sorulan sorunun cevabını eşleştirir (hangi cihaz, bilinmeyen kelime ne demek, neyi) |
+| `demo/dialog_eval.py`, `demo/dialog_cases.jsonl` | Çok turlu eval: her turda beklenen soru ya da çıktı |
 | `homes/lexicon.yaml` | Kontrolün cihaz/oda/eylem kelimeleri (Türkçe + İngilizce) |
 | `demo/cases.jsonl` | Batch modu için 35 test isteği ve beklenen çıktıları |
 | `tests/test_check.py`, `tests/test_dialog.py` | İstek kontrolünün ve takip sorusunun testleri |

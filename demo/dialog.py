@@ -11,6 +11,8 @@ LLM (team decision 2026-11-27: no state in the prompt).
 - action: the reply holds an action word ("kapat") -> it replaces the unknown word in the
   request, which then goes through the check again. A reply that names a device or room
   ("Televizyonu aç") is a new request instead.
+- target: the request had an action but nothing to act on ("her şeyi kapat"); a reply that
+  names a device or room is joined to the action ("banyo ışığı" -> "banyo ışığı kapat").
 - "iptal" drops the question. A reply that matches nothing asks again once; a second miss is
   treated as a new request.
 """
@@ -27,10 +29,11 @@ MAX_TRIES = 2
 @dataclass(frozen=True)
 class Pending:
     query: str                   # the request that raised the question
-    slot: str                    # device | action
+    slot: str                    # device | action | target
     options: tuple[str, ...]     # device: entity ids to choose from
-    word: str = ""               # action: the word the check could not read
+    word: str = ""               # action: the word the check could not read; target: the action
     tries: int = 0               # replies that matched nothing so far
+    keep: tuple[str, ...] = ()   # device: the request's other devices, allowed again after the answer
 
 
 @dataclass(frozen=True)
@@ -45,12 +48,17 @@ def start(plan: Plan | None, query: str, output: dict | None) -> Pending | None:
     """The question this result leaves open, if any."""
     if plan is not None and plan.decision == "ask_action":
         return Pending(query, "action", (), plan.ask)
+    if plan is not None and plan.decision == "ask_target":
+        return Pending(query, "target", (), plan.ask)
     if output is not None and output.get("kind") == "clarify" and output.get("options"):
-        return Pending(query, "device", tuple(map(str, output["options"])))
+        keep = tuple(plan.keep) if plan is not None else ()
+        return Pending(query, "device", tuple(map(str, output["options"])), keep=keep)
     return None
 
 
 def question(pending: Pending, names: dict[str, str]) -> str:
+    if pending.slot == "target":
+        return f'Neyi "{pending.word}"? Bir oda ya da cihaz adı söyle. (iptal: vazgeç)'
     if pending.slot == "action":
         what = f'"{pending.word}" ne demek?' if pending.word else "Ne yapmamı istiyorsun?"
         return f"{what} Örneğin: aç, kapat, ayarla, yap. (iptal: vazgeç)"
@@ -64,6 +72,8 @@ def answer(checker: Checker, pending: Pending, reply: str) -> Turn:
         return Turn(pending.query, None, None, cancelled=True)
     if pending.slot == "action":
         return _action(checker, pending, reply)
+    if pending.slot == "target":
+        return _target(checker, pending, reply)
     return _device(checker, pending, reply, tokens)
 
 
@@ -77,12 +87,22 @@ def _action(checker: Checker, pending: Pending, reply: str) -> Turn:
     return _miss(checker, pending, reply)
 
 
+def _target(checker: Checker, pending: Pending, reply: str) -> Turn:
+    mentions = checker.find(reply)
+    if any(m.category in ("action", "verb") for m in mentions):  # the reply is a whole request
+        return Turn(reply, checker.plan(reply), None)
+    if any(m.category in ("kind", "room") for m in mentions):
+        query = f"{reply} {pending.word}"
+        return Turn(query, checker.plan(query), None)
+    return _miss(checker, pending, reply)
+
+
 def _device(checker: Checker, pending: Pending, reply: str, tokens: list[str]) -> Turn:
     chosen = _by_number(pending.options, tokens) or _by_words(checker, pending.options, reply)
     if len(chosen) == 1:
-        return Turn(pending.query, checker.narrow_to(pending.query, list(chosen)), None)
+        return Turn(pending.query, checker.narrow_to(pending.query, [*chosen, *pending.keep]), None)
     if 1 < len(chosen) < len(pending.options):
-        return Turn(pending.query, None, Pending(pending.query, "device", chosen))
+        return Turn(pending.query, None, Pending(pending.query, "device", chosen, keep=pending.keep))
     return _miss(checker, pending, reply)
 
 

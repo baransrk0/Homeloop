@@ -75,3 +75,17 @@ def test_a_reply_that_names_a_device_is_a_new_request_not_the_missing_action() -
     turn = answer(CHECKER, pending, "Televizyonu aç")
     assert turn.pending is None
     assert (turn.query, turn.plan.candidates) == ("Televizyonu aç", ["media_player.living_room_tv"])
+
+
+def test_an_action_without_a_target_asks_what_and_takes_a_room_or_device() -> None:
+    pending = start(CHECKER.plan("Her şeyi kapat"), "Her şeyi kapat", None)
+    assert (pending.slot, pending.word) == ("target", "kapat")
+    turn = answer(CHECKER, pending, "banyo ışığı")
+    assert (turn.query, turn.plan.candidates) == ("banyo ışığı kapat", ["light.bathroom"])
+
+
+def test_the_kept_device_comes_back_after_the_answer() -> None:
+    plan = CHECKER.plan("Işığı aç ve klimayı kapat")
+    pending = start(plan, "Işığı aç ve klimayı kapat", {"kind": "clarify", "options": plan.candidates})
+    turn = answer(CHECKER, pending, "banyo")
+    assert sorted(turn.plan.candidates) == ["climate.living_room", "light.bathroom"]

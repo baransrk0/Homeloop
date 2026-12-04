@@ -94,14 +94,27 @@ verbs:
   cool:  {words: [soğut, serinlet, cool], kinds: [air_conditioner, fan]}
   water: {words: [sula, water$], kinds: [water_pump]}
 
-# Action words the check accepts. A request with a device or room but none of these (and no
-# verb above) is not sent to the model: the check asks what the word means ("ışığı fişekle",
+# Action words the check accepts. A request with a device or room but none of these (no verb above,
+# no value) is not sent to the model: the check asks what the word means ("ışığı fişekle",
 # 2026-12-04: the model rejected it, and turned "salon ışığını zıpla" into brightness 100).
 # Standard words only; slang ("öldür") is asked, not guessed. "al$" is exact: "al" would match "alarm".
-actions: [aç, kapat, yak, söndür, ayarla, yap, getir, olsun, düşür, çıkar, artır, arttır, azalt, kıs, yükselt,
-          indir, kaldır, al$, çalıştır, başlat, durdur, kilitle, çaldır, sustur, kes, değiştir, oynat, duraklat,
-          turn on, turn off, switch on, switch off, open, close, set$, start, stop, lock, unlock, dim$, play,
-          pause]
+# services: what the word can mean. A device word with no room is asked about when two or more devices
+# can do it ("kapıyı aç": unlock or open the opener, 2026-12-04 the model unlocked the door unasked);
+# "kilitle" fits only the lock. A group without services (set) may mean any service.
+actions:
+  on:     {words: [aç, yak, başlat, çalıştır, oynat, turn on, switch on, open, start, play],
+           services: [turn_on, open_cover, open_valve, unlock, media_play, set_hvac_mode]}
+  off:    {words: [kapat, söndür, durdur, kes, sustur, duraklat, turn off, switch off, close, stop, pause],
+           services: [turn_off, close_cover, close_valve, media_pause, set_hvac_mode]}
+  lock:   {words: [kilitle, lock$], services: [lock]}
+  unlock: {words: [unlock], services: [unlock]}
+  ring:   {words: [çaldır], services: [turn_on]}
+  set:    {words: [ayarla, yap, getir, olsun, düşür, çıkar, artır, arttır, azalt, kıs, yükselt, indir, kaldır, al$,
+                   değiştir, set$, dim$]}
+
+# State words: they start like actions but describe a state or an event ("açık kalırsa", "kapanınca"),
+# so they must not count as "aç" / "kapat". Longer words win the match, so these take those tokens.
+states: [açık, açıl, kapalı, kapan, kilitli]
 
 unknown_devices: [kahve, mikrodalga, ütü, süpürge, su ısıtıcı, kettle, çaycı, çay makine, kapı zil, zil,
                   nemlendirici, hava temizley, jakuzi, sauna, havuz, şömine, dondurucu, tost, ekmek kızart,
