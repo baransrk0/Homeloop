@@ -89,3 +89,12 @@ def test_the_kept_device_comes_back_after_the_answer() -> None:
     pending = start(plan, "Işığı aç ve klimayı kapat", {"kind": "clarify", "options": plan.candidates})
     turn = answer(CHECKER, pending, "banyo")
     assert sorted(turn.plan.candidates) == ["climate.living_room", "light.bathroom"]
+
+
+@pytest.mark.parametrize("reply,added", [("30", "yüzde 30"), ("yüzde 20", "yüzde 20")])
+def test_a_value_reply_completes_a_relative_request(reply: str, added: str) -> None:
+    pending = start(CHECKER.plan("Salon ışığını kıs"), "Salon ışığını kıs", None)
+    assert pending.slot == "value"
+    turn = answer(CHECKER, pending, reply)
+    assert turn.query == f"Salon ışığını kıs {added}"
+    assert turn.plan.decision == "narrowed"

@@ -109,8 +109,17 @@ actions:
   lock:   {words: [kilitle, lock$], services: [lock]}
   unlock: {words: [unlock], services: [unlock]}
   ring:   {words: [çaldır], services: [turn_on]}
-  set:    {words: [ayarla, yap, getir, olsun, düşür, çıkar, artır, arttır, azalt, kıs, yükselt, indir, kaldır, al$,
-                   değiştir, set$, dim$]}
+  set:    {words: [ayarla, yap, getir, olsun, düşür, çıkar, indir, kaldır, al$, değiştir, set$]}
+  # A change relative to the current value. The model never sees state, so with no value given the
+  # check asks how much (MASSIVE tr-TR: "ışıkları kıs" became light.turn_off, 2026-12-04).
+  relative: {words: [kıs, azalt, artır, arttır, yükselt, dim$]}
+
+# Colour words. A colour counts as a value (an action of its own) and limits lights to colour lights;
+# with none in the room the request is rejected (MASSIVE tr-TR: "ışıkları maviye çevir" became
+# brightness 100 on a white light, because the grammar allows no colour there, 2026-12-04).
+# "reng": Turkish softens renk -> rengi.
+colors: [renk, reng, kırmızı, mavi, yeşil, sarı, pembe, mor$, mora, turuncu, beyaz, lacivert, turkuaz,
+         colour, color, red$, blue, green, yellow, pink, purple, orange$, white$]
 
 # State words: they start like actions but describe a state or an event ("açık kalırsa", "kapanınca"),
 # so they must not count as "aç" / "kapat". Longer words win the match, so these take those tokens.

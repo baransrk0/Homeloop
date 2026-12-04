@@ -62,6 +62,16 @@ GOLDEN = [
     ("Kapıyı kilitle", "narrowed", None),
     # "açık" is a state, not "aç": the door is the trigger here, not something to open
     ("Ön kapı 2 dakika açık kalırsa alarmı çaldır", "narrowed", None),
+    # a relative change with no value needs the current state, which the model never sees: ask how much
+    ("Işıkları kıs", "ask_value", None),
+    ("Yatak odası ışığını biraz azalt", "ask_value", None),
+    ("Salon ışığını yüzde 30'a kıs", "narrowed", ["light.living_room", "light.living_room_strip"]),
+    # a colour can only go to a colour light: the grammar would otherwise force brightness instead
+    ("Işıkları maviye çevir", "narrowed", ["light.living_room_strip"]),
+    ("Işığı kırmızı yap", "narrowed", ["light.living_room_strip"]),
+    ("Mutfak ışığını kırmızı yap", "reject", []),
+    # a room and an action but no device: ask which device of that room
+    ("Yatak odasını kapat", "clarify", ["light.bedroom", "climate.bedroom", "fan.bedroom", "cover.bedroom_blind"]),
     # a value is an action of its own: "set it to 50%"
     ("Salon ışığı yüzde 50", "narrowed", ["light.living_room", "light.living_room_strip"]),
     # an action but nothing to act on: ask what, do not call it out of scope

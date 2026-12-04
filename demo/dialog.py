@@ -13,6 +13,8 @@ LLM (team decision 2026-11-27: no state in the prompt).
   ("Televizyonu aç") is a new request instead.
 - target: the request had an action but nothing to act on ("her şeyi kapat"); a reply that
   names a device or room is joined to the action ("banyo ışığı" -> "banyo ışığı kapat").
+- value: a relative change with no value ("salon ışığını kıs"); a reply with a value is added to
+  the request ("30" -> "yüzde 30", or "30 derece" when only climate devices are left).
 - "iptal" drops the question. A reply that matches nothing asks again once; a second miss is
   treated as a new request.
 """
@@ -20,7 +22,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from check import WHOLE_HOUSE, Checker, Plan, fold, tokenize, tr_lower
+from check import WHOLE_HOUSE, Checker, Plan, fold, tokenize, tr_lower, values
 
 CANCEL = ("iptal", "vazgec", "bosver", "cancel")
 MAX_TRIES = 2
@@ -29,8 +31,8 @@ MAX_TRIES = 2
 @dataclass(frozen=True)
 class Pending:
     query: str                   # the request that raised the question
-    slot: str                    # device | action | target
-    options: tuple[str, ...]     # device: entity ids to choose from
+    slot: str                    # device | action | target | value
+    options: tuple[str, ...]     # device: entity ids to choose from; value: the request's devices
     word: str = ""               # action: the word the check could not read; target: the action
     tries: int = 0               # replies that matched nothing so far
     keep: tuple[str, ...] = ()   # device: the request's other devices, allowed again after the answer
@@ -50,6 +52,8 @@ def start(plan: Plan | None, query: str, output: dict | None) -> Pending | None:
         return Pending(query, "action", (), plan.ask)
     if plan is not None and plan.decision == "ask_target":
         return Pending(query, "target", (), plan.ask)
+    if plan is not None and plan.decision == "ask_value":
+        return Pending(query, "value", tuple(plan.candidates), plan.ask)
     if output is not None and output.get("kind") == "clarify" and output.get("options"):
         keep = tuple(plan.keep) if plan is not None else ()
         return Pending(query, "device", tuple(map(str, output["options"])), keep=keep)
@@ -59,6 +63,8 @@ def start(plan: Plan | None, query: str, output: dict | None) -> Pending | None:
 def question(pending: Pending, names: dict[str, str]) -> str:
     if pending.slot == "target":
         return f'Neyi "{pending.word}"? Bir oda ya da cihaz adı söyle. (iptal: vazgeç)'
+    if pending.slot == "value":
+        return f'Ne kadar "{pending.word}"? Bir değer söyle, örneğin yüzde 30. (iptal: vazgeç)'
     if pending.slot == "action":
         what = f'"{pending.word}" ne demek?' if pending.word else "Ne yapmamı istiyorsun?"
         return f"{what} Örneğin: aç, kapat, ayarla, yap. (iptal: vazgeç)"
@@ -74,6 +80,8 @@ def answer(checker: Checker, pending: Pending, reply: str) -> Turn:
         return _action(checker, pending, reply)
     if pending.slot == "target":
         return _target(checker, pending, reply)
+    if pending.slot == "value":
+        return _value(checker, pending, reply, tokens)
     return _device(checker, pending, reply, tokens)
 
 
@@ -95,6 +103,20 @@ def _target(checker: Checker, pending: Pending, reply: str) -> Turn:
         query = f"{reply} {pending.word}"
         return Turn(query, checker.plan(query), None)
     return _miss(checker, pending, reply)
+
+
+def _value(checker: Checker, pending: Pending, reply: str, tokens: list[str]) -> Turn:
+    if any(m.category in ("kind", "room") for m in checker.find(reply)):  # a request of its own
+        return Turn(reply, checker.plan(reply), None)
+    if values(reply):
+        added = reply
+    elif len(tokens) == 1 and tokens[0].isdigit():
+        climate_only = pending.options and all(o.startswith("climate.") for o in pending.options)
+        added = f"{tokens[0]} derece" if climate_only else f"yüzde {tokens[0]}"
+    else:
+        return _miss(checker, pending, reply)
+    query = f"{pending.query} {added}"
+    return Turn(query, checker.plan(query), None)
 
 
 def _device(checker: Checker, pending: Pending, reply: str, tokens: list[str]) -> Turn:

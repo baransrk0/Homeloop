@@ -45,6 +45,9 @@ Grammar tek başına sadece biçimi garanti eder: evdeki her cihaz her istek iç
 | Durum sorusu ("Kapı kilitli mi", "Işıklar açık mı?") | Sadece `reject` (`out_of_scope`): henüz soru türü yok. Önceden "açık" kelimesi "aç" sanılıp ışık açılabiliyordu |
 | Eylem var ama cihaz ya da oda yok ("Her şeyi kapat", "Evi kapat") | Model çağrılmaz, sorulur: neyi? |
 | Cihaz ya da oda var ama ne tanınan bir eylem kelimesi ne bir değer var ("Işığı fişekle", "Salon ışığını zıpla"; liste `homes/lexicon.yaml` → `actions`) | Model çağrılmaz, sorulur: "fişekle" ne demek? Model aksi halde bazen reddediyor, bazen ışığı yüzde 100 açıyordu |
+| Göreli değişiklik, değer yok ("Işıkları kıs", "biraz azalt") | Model çağrılmaz, "ne kadar?" diye sorulur. Model state görmediği için değeri hesaplayamaz; MASSIVE'de "ışıkları kıs" ışıkları kapatıyordu |
+| Renk ("Işıkları maviye çevir") | Sadece renkli ışıklar aday kalır; odada yoksa `reject`. Aksi halde grammar renk yazdırmadığı için model beyaz ışığa yüzde 100 parlaklık yazıyordu |
+| Oda ve eylem var, cihaz yok ("Yatak odasını kapat") | Odadaki, eylemi yapabilen cihazlar arasında `clarify`. Model aksi halde odadan bir cihaz tahmin ediyordu (panjuru kapattı) |
 | Tekil cihaz kelimesi, oda yok, eylemi yapabilen iki ya da daha fazla cihaz var ("Işığı kapat": 12 ışık, "Kapıyı aç": kilit ya da kapı açıcı; "Kapıyı kilitle" sadece kilide uyar, sorulmaz) | Sadece `clarify` (bu cihazlar arasında). İstekteki diğer cihazlar cevaptan sonra geri gelir ("Işığı aç ve klimayı kapat"). Model aksi halde ışığı tahmin ediyor, kapının kilidini sormadan açıyordu |
 | Diğer durumlar | Sadece isteğe uyan cihazlar yazılabilir; sensörler (otomasyon tetikleyicileri), `clarify` ve `reject` kalır. İstek bir süre söylemiyorsa ("5 dakika", "yarım saat") trigger'larda `"for"` yazılamaz |
 
@@ -67,7 +70,7 @@ Diğer modlar (seçenekler `demo/cli.py`'ye aynen geçer):
 
 ```bash
 ./start.sh --batch demo/cases.jsonl              # 35 test isteği: tür / işlem / cihaz / tam JSON doğruluğu
-./start.sh --dialogs demo/dialog_cases.jsonl     # 33 çok turlu konuşma: soru, cevap, iptal, son komut
+./start.sh --dialogs demo/dialog_cases.jsonl     # 36 çok turlu konuşma: soru, cevap, iptal, son komut
 ./start.sh --batch demo/cases.jsonl --no-check   # istek kontrolü kapalı
 ./start.sh --batch demo/cases.jsonl --zero-shot  # prompt'ta örnek olmadan
 ./start.sh --batch demo/cases.jsonl --no-grammar # grammar kapalı, karşılaştırma için

@@ -12,6 +12,11 @@ action words in the request (homes/lexicon.yaml) and builds a grammar for this r
 - an action word but no device or room ("her şeyi kapat")     -> ask_target: no model call, ask what
 - a device or room but no action word or value ("ışığı fişekle") -> ask_action: no model call,
   the caller asks the user what the word means (demo/dialog.py)
+- a colour                                                    -> lights narrow to colour lights; none in
+  the room -> only reject (unsupported_device)
+- a relative change with no value ("ışıkları kıs")            -> ask_value: no model call, ask how much
+- a room and an action but no device ("yatak odasını kapat")  -> only clarify between that room's devices
+  that can do the action
 - a singular device word with no room that two or more devices can act on (given the action word:
   "kapıyı aç" = unlock or open, "kapıyı kilitle" = lock only) -> only clarify between them; the
   other devices of the request are kept for the next turn (Plan.keep)
@@ -62,7 +67,7 @@ def tokenize(text: str) -> list[str]:
 class Word:
     stems: tuple[str, ...]   # folded; each matches the start of one request word
     exact: bool              # trailing $ in the lexicon: whole words only
-    category: str            # room | kind | verb | action | state | unknown_device | unknown_room
+    category: str            # room | kind | verb | action | color | state | unknown_device | unknown_room
     target: str              # room id, kind, verb name or action group ("" for state and unknown_*)
 
 
@@ -82,10 +87,11 @@ class Mention:
 class Plan:
     grammar: str                       # GBNF for this request
     decision: str                      # narrowed | reject | clarify | out_of_scope | ask_action | ask_target
+                                       # | ask_value
     reason: str                        # one line for the user
     candidates: list[str] = field(default_factory=list)   # action entities the grammar allows
     mentions: list[Mention] = field(default_factory=list)
-    ask: str = ""                      # ask_action: the word the check could not read; ask_target: the action
+    ask: str = ""                      # ask_action: the word it could not read; ask_target/ask_value: the action
     keep: list[str] = field(default_factory=list)   # clarify: the request's other devices, for the next turn
 
 
@@ -131,6 +137,7 @@ class Checker:
         words += [make(w, "action", group) for group, spec in lexicon.get("actions", {}).items()
                   for w in spec["words"]]
         words += [make(w, "state", "") for w in lexicon.get("states", [])]
+        words += [make(w, "color", "") for w in lexicon.get("colors", [])]
         words += [make(w, "unknown_device", "") for w in lexicon.get("unknown_devices", [])]
         words += [make(w, "unknown_room", "") for w in lexicon.get("unknown_rooms", [])]
         return words
@@ -196,6 +203,7 @@ class Checker:
         verbs = [m for m in mentions if m.category == "verb"]
         rooms = [m for m in mentions if m.category == "room"]
         actions = [m for m in mentions if m.category == "action"]
+        colored = any(m.category == "color" for m in mentions)
         if any(fold(t) in _QUESTION_PARTICLES for t in tokenize(query)):
             return self._reject("out_of_scope", "a question about the home's state: no query kind yet",
                                 mentions, decision="reject")
@@ -237,17 +245,32 @@ class Checker:
 
         seen: set[str] = set()
         allowed = [e for e in allowed if not (e["id"] in seen or seen.add(e["id"]))]
+        if colored and any(domain_of(e["id"]) == "light" for e in allowed):
+            allowed = [e for e in allowed if domain_of(e["id"]) != "light" or _colour_light(e)]
+            if not allowed:
+                return self._reject("unsupported_device", "no colour light among the candidates", mentions)
         ids = [e["id"] for e in allowed]
         if not any(self._is_sensor_word(m) for m in mentions):  # with a sensor, a number may be a threshold
             bad = out_of_range(query, allowed)
             if bad:
                 return self._reject("unsupported_device", f"{bad} is outside the range of {', '.join(ids)}", mentions)
-        if not (actions or verbs or values(query)):
+        if not (actions or verbs or values(query) or colored):
             word = unread_word(query, mentions)
             return Plan("", "ask_action", f'no action word I know{f" (\"{word}\")" if word else ""} ⇒ ask the user',
                         ids, mentions, ask=word)
+        relative = [a for a in actions if a.word.target == "relative"]
+        if relative and not values(query):
+            return Plan("", "ask_value", f'"{relative[-1].text}" with no value ⇒ ask how much', ids, mentions,
+                        ask=relative[-1].text)
         wanted = self._services(actions)
+        if not devices and not verbs:  # a room and an action, no device: which of the room's devices?
+            options = [e["id"] for e in allowed if wanted is None or wanted & services_of(e)]
+            if len(options) >= 2:
+                output = '{"kind":"clarify","options":["' + '","'.join(options) + '"]}'
+                return Plan(f"root ::= {lit(output)}\n", "clarify",
+                            f"no device named; {len(options)} devices in the room can do it", options, mentions)
         for d, fits in unplaced:
+            fits = [e for e in fits if not colored or domain_of(e["id"]) != "light" or _colour_light(e)]
             # Any count and any domain: with 12 lights and no room the model picked one by few-shot
             # copying ("ışığı öldür" -> light.bathroom), and "kapıyı aç" unlocked the door (2026-12-04).
             options = [e["id"] for e in fits if domain_of(e["id"]) not in READ_ONLY
@@ -339,6 +362,10 @@ def out_of_range(query: str, allowed: list[dict]) -> str | None:
         if ranges and not any(lo <= value <= hi for lo, hi in ranges):
             return f"{value}{unit}"
     return None
+
+
+def _colour_light(entity: dict) -> bool:
+    return "rgb" in (entity.get("color_modes") or [])
 
 
 def services_of(entity: dict) -> set[str]:
