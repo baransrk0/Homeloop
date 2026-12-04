@@ -42,7 +42,7 @@ Grammar tek başına sadece biçimi garanti eder: evdeki her cihaz her istek iç
 | Evde olmayan cihaz/oda ("kahve makinesi", "garaj"), sadece sensör olan cihaz ("buzdolabı"), odada olmayan cihaz ("salondaki fırın") | Sadece `reject` (`unsupported_device`) yazılabilir |
 | Evle ilgili hiçbir kelime yok ("Yarın hava nasıl olacak?") | Sadece `reject` (`out_of_scope`) |
 | Yüzde veya derece değeri hiçbir aday cihazın aralığına girmiyor ("Salon ışığını yüzde 150 yap", "Kombiyi 35 dereceye çıkar"). Grammar bu değeri sessizce 15'e, 30'a keserdi | Sadece `reject` (`unsupported_device`). İstekte sensör varsa sayı bir eşik olabilir, kontrol edilmez |
-| Tek cihaz kelimesi, oda yok, iki cihaza uyuyor ("Panjuru kapat") | Sadece `clarify` (bu iki cihaz arasında) |
+| Tek cihaz kelimesi, oda yok, aynı türden iki ya da daha fazla cihaza uyuyor ("Panjuru kapat", "Işığı kapat") | Sadece `clarify` (bu cihazlar arasında). Model aksi halde 12 ışıktan birini tahmin ediyordu |
 | Diğer durumlar | Sadece isteğe uyan cihazlar yazılabilir; sensörler (otomasyon tetikleyicileri), `clarify` ve `reject` kalır. İstek bir süre söylemiyorsa ("5 dakika", "yarım saat") trigger'larda `"for"` yazılamaz |
 
 `--no-check` kontrolü kapatır (tam grammar ile karşılaştırma için).

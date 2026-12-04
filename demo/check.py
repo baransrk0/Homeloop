@@ -8,7 +8,7 @@ action words in the request (homes/lexicon.yaml) and builds a grammar for this r
   device that is not in the named room                       -> only reject (unsupported_device)
 - nothing from the home at all                               -> only reject (out_of_scope)
 - a percent or degree value outside every candidate's range   -> only reject (unsupported_device)
-- one device word that fits exactly two devices, no room      -> only clarify between them
+- one device word that fits two or more devices of one domain, no room -> only clarify between them
 - otherwise                                                  -> only the devices that fit; sensors
   stay (automation triggers), clarify and reject stay; a trigger may hold "for" a time only when
   the request names a duration ("5 dakika")
@@ -217,10 +217,12 @@ class Checker:
                 return self._reject("unsupported_device", f"{bad} is outside the range of {', '.join(ids)}", mentions)
         single = devices[0] if len(devices) == 1 else None
         if (single and not single.plural and self.room_of(single, mentions) is None
-                and len(ids) == 2 and domain_of(ids[0]) == domain_of(ids[1])):
+                and len(ids) >= 2 and len({domain_of(i) for i in ids}) == 1):
+            # Any count, not just two: with 12 lights and no room the model otherwise picks one by
+            # position or few-shot copying ("ışığı öldür" -> light.bathroom, 2026-12-04).
             output = '{"kind":"clarify","options":["' + '","'.join(ids) + '"]}'
             return Plan(f"root ::= {lit(output)}\n", "clarify",
-                        f'"{single.text}" fits 2 devices and no room is given', ids, mentions)
+                        f'"{single.text}" fits {len(ids)} devices and no room is given', ids, mentions)
 
         narrowed = dict(self.registry, entities=allowed + [e for e in self.entities
                                                            if domain_of(e["id"]) in READ_ONLY])

@@ -50,6 +50,9 @@ GOLDEN = [
     # one device word, two devices, no room
     ("Panjuru kapat", "clarify", ["cover.living_room_blind", "cover.bedroom_blind"]),
     ("Prizi kapat", "clarify", ["switch.living_room_plug", "switch.kids_room_plug"]),
+    # one device word, more than two devices of one domain, no room: still a question, never a guess
+    ("Işığı öldür", "clarify", None),
+    ("Lambayı söndür", "clarify", None),
     # not in the home / cannot be switched / wrong room
     ("Salondaki buzdolabını kapat", "reject", []),
     ("Close the refrigerator", "reject", []),
