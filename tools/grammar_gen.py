@@ -106,7 +106,9 @@ def op_fixed(op: str, entity_id: str) -> str:
 
 
 # ---------------------------------------------------------------- generator
-def generate(registry: dict) -> str:
+def generate(registry: dict, durations: bool = True) -> str:
+    """durations=False drops the optional "for" from every trigger (the request check uses it when the
+    request names no duration)."""
     home = registry["home"]
     entities = registry["entities"]
     by_domain: dict[str, list[dict]] = {d: [] for d in ALL_DOMAINS}
@@ -248,6 +250,7 @@ def generate(registry: dict) -> str:
     rule("day", alts(jstr(d) for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun")))
     rule("sun-event", alts(jstr(e) for e in ("sunrise", "sunset")))
     rule("duration", lit('"') + ' hour ":" minute ":" minute ' + lit('"'))
+    hold = (" ( " + lit(',"for":') + " duration )? ") if durations else " "
     rule("time-trigger", lit('{"type":"time","at":"') + ' hour ":" minute ' + lit('"') + " ( "
          + lit(',"weekdays":') + " " + lit("[") + " day ( " + lit(",") + " day ){0,6} " + lit("]") + " )? " + lit("}"))
     rule("sun-trigger", lit('{"type":"sun","event":') + " sun-event " + lit("}"))
@@ -267,11 +270,11 @@ def generate(registry: dict) -> str:
     trig, cond = [], []
     for dom in state_domains:
         ent, st = entity_rule(dom), f"{rname(dom)}-state"
-        trig.append(lit('{"type":"state","entity":') + f" {ent} " + lit(',"to":') + f" {st} ( " + lit(',"for":') + " duration )? " + lit("}"))
+        trig.append(lit('{"type":"state","entity":') + f" {ent} " + lit(',"to":') + f" {st}" + hold + lit("}"))
         cond.append(lit('{"type":"state","entity":') + f" {ent} " + lit(',"state":') + f" {st} " + lit("}"))
     for e in selects:
         opt = f"select-{rname(object_id(e['id']))}-option"
-        trig.append(lit('{"type":"state","entity":') + " " + jstr(e["id"]) + " " + lit(',"to":') + f" {opt} ( " + lit(',"for":') + " duration )? " + lit("}"))
+        trig.append(lit('{"type":"state","entity":') + " " + jstr(e["id"]) + " " + lit(',"to":') + f" {opt}" + hold + lit("}"))
         cond.append(lit('{"type":"state","entity":') + " " + jstr(e["id"]) + " " + lit(',"state":') + f" {opt} " + lit("}"))
     rule("state-trigger", alts(trig))
     rule("state-condition", alts(cond))
@@ -280,7 +283,7 @@ def generate(registry: dict) -> str:
     if by_domain["sensor"]:
         rule("number", '"-"? ( "0" | [1-9] [0-9]{0,5} ) ( "." [0-9]{1,2} )?')
         rule("numeric-bounds", lit(',"above":') + " number ( " + lit(',"below":') + " number )? | " + lit(',"below":') + " number")
-        rule("numeric-trigger", lit('{"type":"numeric_state","entity":') + " sensor-entity numeric-bounds ( " + lit(',"for":') + " duration )? " + lit("}"))
+        rule("numeric-trigger", lit('{"type":"numeric_state","entity":') + " sensor-entity numeric-bounds" + hold + lit("}"))
         rule("numeric-condition", lit('{"type":"numeric_state","entity":') + " sensor-entity numeric-bounds " + lit("}"))
         triggers.append("numeric-trigger")
         conditions.append("numeric-condition")

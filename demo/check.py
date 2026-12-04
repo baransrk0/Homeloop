@@ -7,9 +7,11 @@ action words in the request (homes/lexicon.yaml) and builds a grammar for this r
 - a device or room that is not in the home, a device that cannot be switched (a sensor), or a
   device that is not in the named room                       -> only reject (unsupported_device)
 - nothing from the home at all                               -> only reject (out_of_scope)
+- a percent or degree value outside every candidate's range   -> only reject (unsupported_device)
 - one device word that fits exactly two devices, no room      -> only clarify between them
 - otherwise                                                  -> only the devices that fit; sensors
-  stay (automation triggers), clarify and reject stay
+  stay (automation triggers), clarify and reject stay; a trigger may hold "for" a time only when
+  the request names a duration ("5 dakika")
 
 Pure logic, no I/O beyond reading the lexicon. The model still writes the output; when only one
 output is left, the grammar forces it. The decision rules here are policy: change them here, not
@@ -26,6 +28,11 @@ READ_ONLY = ("sensor", "binary_sensor")
 WHOLE_HOUSE = "all"
 _FOLD = str.maketrans({"ı": "i", "ğ": "g", "ü": "u", "ş": "s", "ö": "o", "ç": "c", "â": "a", "î": "i", "û": "u"})
 _QUANTIFIERS = ("tum", "butun", "hepsi", "all", "every", "both", "ikisi")
+# A value the grammar would otherwise cut to fit: "yüzde 150" became brightness_pct 15 (2026-12-04).
+_PERCENT_BEFORE, _PERCENT_AFTER, _DEGREE_AFTER = ("yuzde",), ("percent",), ("derece", "degree")
+# A duration is a number followed by a unit. "saat" counts only after a number: "saat 9'da" is a clock time.
+_DURATION_UNITS = ("dakika", "saniye", "minute", "second", "hour")
+_COUNT_WORDS = ("bir", "iki", "uc", "dort", "bes", "alti", "yedi", "sekiz", "dokuz", "on", "yarim", "birkac")
 
 
 def tr_lower(text: str) -> str:
@@ -204,6 +211,10 @@ class Checker:
         seen: set[str] = set()
         allowed = [e for e in allowed if not (e["id"] in seen or seen.add(e["id"]))]
         ids = [e["id"] for e in allowed]
+        if not any(self._is_sensor_word(m) for m in mentions):  # with a sensor, a number may be a threshold
+            bad = out_of_range(query, allowed)
+            if bad:
+                return self._reject("unsupported_device", f"{bad} is outside the range of {', '.join(ids)}", mentions)
         single = devices[0] if len(devices) == 1 else None
         if (single and not single.plural and self.room_of(single, mentions) is None
                 and len(ids) == 2 and domain_of(ids[0]) == domain_of(ids[1])):
@@ -215,9 +226,71 @@ class Checker:
                                                            if domain_of(e["id"]) in READ_ONLY])
         shown = ", ".join(ids[:4]) + (f", … ({len(ids)} in all)" if len(ids) > 4 else "")
         found = " · ".join(f"{m.text}→{m.word.target}" for m in mentions)
-        return Plan(generate(narrowed), "narrowed", f"{found} ⇒ only {shown}", ids, mentions)
+        hold = names_duration(query)
+        return Plan(generate(narrowed, durations=hold), "narrowed",
+                    f"{found} ⇒ only {shown}" + ("" if hold else " (no duration)"), ids, mentions)
+
+    def _is_sensor_word(self, m: Mention) -> bool:
+        return m.category == "kind" and any(
+            domain_of(e["id"]) in READ_ONLY and self.is_kind(e["kind"], m.word.target) for e in self.entities)
 
     @staticmethod
     def _reject(reason: str, why: str, mentions: list[Mention], decision: str = "reject") -> Plan:
         output = '{"kind":"reject","reason":"' + reason + '"}'
         return Plan(f"root ::= {lit(output)}\n", decision, f"{why} ⇒ reject ({reason})", [], mentions)
+
+
+# ---------------------------------------------------------------- numbers in the request
+def _leading_int(token: str) -> int | None:
+    digits = ""
+    for ch in token:
+        if not ch.isdigit():
+            break
+        digits += ch
+    return int(digits) if digits else None
+
+
+def _value_range(entity: dict, unit: str) -> tuple[int, int] | None:
+    """The range a percent or degree value has on this entity; None if it takes no such value."""
+    dom = domain_of(entity["id"])
+    if unit == "%":
+        if dom == "light" and entity.get("color_modes") != ["onoff"]:
+            return (1, 100)
+        if dom == "cover" and "position" in entity:
+            return (entity["position"]["min"], entity["position"]["max"])
+    if unit == "°" and dom == "climate" and "temperature" in entity:
+        return (entity["temperature"]["min"], entity["temperature"]["max"])
+    return None
+
+
+def out_of_range(query: str, allowed: list[dict]) -> str | None:
+    """'150%' when a percent or degree value in the request fits none of the candidates that take one."""
+    tokens = [fold(t) for t in tokenize(query)]
+    for i, tok in enumerate(tokens):
+        value = _leading_int(tok)
+        if value is None:
+            continue
+        before = tokens[i - 1] if i else ""
+        after = tokens[i + 1] if i + 1 < len(tokens) else ""
+        if before in _PERCENT_BEFORE or after.startswith(_PERCENT_AFTER) or f"%{value}" in query or f"{value}%" in query:
+            unit = "%"
+        elif after.startswith(_DEGREE_AFTER):
+            unit = "°"
+        else:
+            continue
+        ranges = [r for r in (_value_range(e, unit) for e in allowed) if r]
+        if ranges and not any(lo <= value <= hi for lo, hi in ranges):
+            return f"{value}{unit}"
+    return None
+
+
+def names_duration(query: str) -> bool:
+    """True for "5 dakika", "yarım saat", "2 hours"; false for a clock time like "saat 9'da"."""
+    tokens = [fold(t) for t in tokenize(query)]
+    for i, tok in enumerate(tokens):
+        if tok.startswith(_DURATION_UNITS):
+            return True
+        before = tokens[i - 1] if i else ""
+        if tok.startswith("saat") and (_leading_int(before) is not None or before in _COUNT_WORDS):
+            return True
+    return False

@@ -58,6 +58,16 @@ GOLDEN = [
     ("Mutfaktaki kahve makinesini aç", "reject", []),
     ("su ısıtıcısını aç", "reject", []),
     ("Garaj kapısını aç", "reject", []),
+    # a value outside every candidate's range is rejected, not cut to fit
+    ("Salon ışığını yüzde 150 yap", "reject", []),
+    ("Mutfak ışığını %120 yap", "reject", []),
+    ("Kombiyi 35 dereceye çıkar", "reject", []),
+    ("Panjuru yüzde 150 aç", "reject", []),
+    ("Salon kliması 18 derece olsun", "narrowed", ["climate.living_room"]),
+    ("Salon panjurunu yüzde 50 aç", "narrowed", ["cover.living_room_blind"]),
+    # with a sensor in the request a number can be a threshold, not a setting
+    ("Salon sıcaklığı 35 dereceyi geçerse klimayı aç", "narrowed", ["climate.living_room"]),
+    ("Bahçe toprak nemi yüzde 30'un altına düşerse sulama pompasını aç", "narrowed", ["switch.garden_pump"]),
     # nothing from the home
     ("Yarın hava nasıl olacak?", "out_of_scope", []),
     ("Merhaba", "out_of_scope", []),
@@ -88,3 +98,18 @@ def test_fold() -> None:
 
 def test_registry_kinds_and_rooms_are_in_the_lexicon() -> None:
     Checker(HOME, LEXICON)  # raises ValueError listing every mismatch
+
+
+HOLD = '{"kind":"automation","triggers":[{"type":"state","entity":"binary_sensor.hallway_motion","to":"off",' \
+       '"for":"00:05:00"}],"actions":[{"op":"light.turn_off","entity":"light.hallway"}]}'
+
+
+@pytest.mark.parametrize("query,allows_for", [
+    ("Koridorda 5 dakika hareket olmazsa koridor ışığını kapat", True),
+    ("Koridorda yarım saat hareket olmazsa koridor ışığını kapat", True),
+    ("Koridorda hareket olmazsa koridor ışığını kapat", False),
+    ("Saat 9'da koridor ışığını kapat", False),  # a clock time is not a duration
+])
+def test_for_only_when_the_request_names_a_duration(query: str, allows_for: bool) -> None:
+    plan = CHECKER.plan(query)
+    assert matches(parse_gbnf(plan.grammar), HOLD) is allows_for, plan.reason
