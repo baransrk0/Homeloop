@@ -44,6 +44,19 @@ Rules:
   hvac_mode, preset_mode, option.
 - A value outside a device's listed range (yüzde 150, 40 derece on a 16-30 device): reject with
   "unsupported_device". Never round, cut or clamp it into the range.
+- Covers: "aç"/"kapat" alone is open_cover/close_cover; set_cover_position only when a percent is given.
+- Add only what the request says: "for" only when it names a duration, "conditions" only when it has an
+  "if it is ..." part, "weekdays" only when it names days ("her gün" means no weekdays).
+
+Turkish cues:
+- A clock time ("saat 9'da", "gece 10'da" = 22:00, "akşam 8'de" = 20:00, "öğlen 12'de" = 12:00) makes an automation
+  with a time trigger, even without "her gün".
+- "gün batımı", "hava kararınca", "akşam olunca" = sunset; "gün doğumu", "hava aydınlanınca" = sunrise.
+- Event words (-ınca/-ince, -dığında, "olursa", "açılırsa", "geçerse", "düşerse") are triggers.
+  State words (-ysa/-yse: "açıksa", "kapalıysa", "evdeyse") are conditions: they check the state, not a change.
+- Negation flips the state: "hareket olmazsa" = motion "off", "kapanınca" = "off", "açılınca" = "on".
+  "X dakika ... olmazsa / kalırsa" puts "for":"00:X:00" on that trigger.
+- "hareket" means that room's motion sensor; "geçerse" = above, "altına düşerse" = below.
 """
 
 # Teach the output shapes. Keep these off the devices and phrasings in demo/cases.jsonl,
@@ -59,15 +72,6 @@ EXAMPLES: list[tuple[str, dict]] = [
      {"kind": "command", "actions": [
          {"op": "switch.turn_off", "entity": "switch.dishwasher"},
          {"op": "light.turn_on", "entity": "light.balcony"}]}),
-    ("Hafta içi her sabah 06:30'da kombiyi aç",
-     {"kind": "automation",
-      "triggers": [{"type": "time", "at": "06:30", "weekdays": ["mon", "tue", "wed", "thu", "fri"]}],
-      "actions": [{"op": "climate.set_hvac_mode", "entity": "climate.combi_boiler",
-                   "params": {"hvac_mode": "heat"}}]}),
-    ("Girişte hareket olunca giriş kapısı lambasını aç",
-     {"kind": "automation",
-      "triggers": [{"type": "state", "entity": "binary_sensor.entrance_motion", "to": "on"}],
-      "actions": [{"op": "light.turn_on", "entity": "light.entrance_door"}]}),
     ("Tuvalet kapısı 15 dakika açık kalırsa tuvalet ışığını kapat",
      {"kind": "automation",
       "triggers": [{"type": "state", "entity": "binary_sensor.toilet_door", "to": "on", "for": "00:15:00"}],
@@ -77,6 +81,15 @@ EXAMPLES: list[tuple[str, dict]] = [
       "triggers": [{"type": "state", "entity": "binary_sensor.balcony_door", "to": "on"}],
       "conditions": [{"type": "sun", "after": "sunset"}],
       "actions": [{"op": "light.turn_on", "entity": "light.balcony"}]}),
+    ("Hafta içi her sabah 06:30'da kombiyi aç",
+     {"kind": "automation",
+      "triggers": [{"type": "time", "at": "06:30", "weekdays": ["mon", "tue", "wed", "thu", "fri"]}],
+      "actions": [{"op": "climate.set_hvac_mode", "entity": "climate.combi_boiler",
+                   "params": {"hvac_mode": "heat"}}]}),
+    ("Girişte hareket olunca giriş kapısı lambasını aç",
+     {"kind": "automation",
+      "triggers": [{"type": "state", "entity": "binary_sensor.entrance_motion", "to": "on"}],
+      "actions": [{"op": "light.turn_on", "entity": "light.entrance_door"}]}),
     ("Çocuk odası ışığını yüzde 120 yap",
      {"kind": "reject", "reason": "unsupported_device"}),
     ("Kamerayı kapat",

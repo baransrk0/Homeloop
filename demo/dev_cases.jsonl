@@ -1,0 +1,30 @@
+{"query":"Mutfak ışığını yüzde 200 yap","expected":{"kind":"reject","reason":"unsupported_device"}}
+{"query":"Yatak odası ısıtıcısını 50 dereceye ayarla","expected":{"kind":"reject","reason":"unsupported_device"}}
+{"query":"Salon kliması 40 derece olsun","expected":{"kind":"reject","reason":"unsupported_device"}}
+{"query":"Salon ışığını yüzde 150 yap","expected":{"kind":"reject","reason":"unsupported_device"}}
+{"query":"Kombiyi 35 dereceye çıkar","expected":{"kind":"reject","reason":"unsupported_device"}}
+{"query":"Salon panjurunu yüzde 50 aç","expected":{"kind":"command","actions":[{"op":"cover.set_cover_position","entity":"cover.living_room_blind","params":{"position":50}}]}}
+{"query":"Salon kliması 18 derece olsun","expected":{"kind":"command","actions":[{"op":"climate.set_temperature","entity":"climate.living_room","params":{"temperature":18}}]}}
+{"query":"Mutfak ışığını yüzde 60 yap","expected":{"kind":"command","actions":[{"op":"light.turn_on","entity":"light.kitchen","params":{"brightness_pct":60}}]}}
+{"query":"Koridorda 5 dakika hareket olmazsa koridor ışığını kapat","expected":{"kind":"automation","triggers":[{"type":"state","entity":"binary_sensor.hallway_motion","to":"off","for":"00:05:00"}],"actions":[{"op":"light.turn_off","entity":"light.hallway"}]}}
+{"query":"Banyoda 10 dakika hareket olmazsa banyo aspiratörünü kapat","expected":{"kind":"automation","triggers":[{"type":"state","entity":"binary_sensor.bathroom_motion","to":"off","for":"00:10:00"}],"actions":[{"op":"fan.turn_off","entity":"fan.bathroom"}]}}
+{"query":"Ön kapı 2 dakika açık kalırsa alarmı çaldır","expected":{"kind":"automation","triggers":[{"type":"state","entity":"binary_sensor.front_door_contact","to":"on","for":"00:02:00"}],"actions":[{"op":"siren.turn_on","entity":"siren.home"}]}}
+{"query":"Balkon kapısı kapanınca balkon ışığını kapat","expected":{"kind":"automation","triggers":[{"type":"state","entity":"binary_sensor.balcony_door","to":"off"}],"actions":[{"op":"light.turn_off","entity":"light.balcony"}]}}
+{"query":"Gün doğumundan önce banyoda hareket olursa banyo ışığını aç","expected":{"kind":"automation","triggers":[{"type":"state","entity":"binary_sensor.bathroom_motion","to":"on"}],"conditions":[{"type":"sun","before":"sunrise"}],"actions":[{"op":"light.turn_on","entity":"light.bathroom"}]}}
+{"query":"Gün batımından sonra girişte hareket olursa giriş kapısı lambasını aç","expected":{"kind":"automation","triggers":[{"type":"state","entity":"binary_sensor.entrance_motion","to":"on"}],"conditions":[{"type":"sun","after":"sunset"}],"actions":[{"op":"light.turn_on","entity":"light.entrance_door"}]}}
+{"query":"Salon sıcaklığı 28'i geçerse ve salon penceresi kapalıysa salon klimasını soğutmaya al","expected":{"kind":"automation","triggers":[{"type":"numeric_state","entity":"sensor.living_room_temperature","above":28}],"conditions":[{"type":"state","entity":"cover.living_room_window","state":"closed"}],"actions":[{"op":"climate.set_hvac_mode","entity":"climate.living_room","params":{"hvac_mode":"cool"}}]}}
+{"query":"Yağmur yağarsa ve sulama pompası açıksa sulama pompasını kapat","expected":{"kind":"automation","triggers":[{"type":"state","entity":"binary_sensor.garden_rain","to":"on"}],"conditions":[{"type":"state","entity":"switch.garden_pump","state":"on"}],"actions":[{"op":"switch.turn_off","entity":"switch.garden_pump"}]}}
+{"query":"Gün batımında salon panjurunu kapat","expected":{"kind":"automation","triggers":[{"type":"sun","event":"sunset"}],"actions":[{"op":"cover.close_cover","entity":"cover.living_room_blind"}]}}
+{"query":"Gün doğumunda yatak odası panjurunu aç","expected":{"kind":"automation","triggers":[{"type":"sun","event":"sunrise"}],"actions":[{"op":"cover.open_cover","entity":"cover.bedroom_blind"}]}}
+{"query":"Hava kararınca bahçe aydınlatmasını aç","expected":{"kind":"automation","triggers":[{"type":"sun","event":"sunset"}],"actions":[{"op":"light.turn_on","entity":"light.garden"}]}}
+{"query":"Akşam 8'de balkon ışığını aç","expected":{"kind":"automation","triggers":[{"type":"time","at":"20:00"}],"actions":[{"op":"light.turn_on","entity":"light.balcony"}]}}
+{"query":"Gece 10'da salon panjurunu kapat","expected":{"kind":"automation","triggers":[{"type":"time","at":"22:00"}],"actions":[{"op":"cover.close_cover","entity":"cover.living_room_blind"}]}}
+{"query":"Her gün öğlen 12'de sulama pompasını aç","expected":{"kind":"automation","triggers":[{"type":"time","at":"12:00"}],"actions":[{"op":"switch.turn_on","entity":"switch.garden_pump"}]}}
+{"query":"Bahçe toprak nemi yüzde 30'un altına düşerse sulama pompasını aç","expected":{"kind":"automation","triggers":[{"type":"numeric_state","entity":"sensor.garden_soil_moisture","below":30}],"actions":[{"op":"switch.turn_on","entity":"switch.garden_pump"}]}}
+{"query":"Salon CO2 1000'i geçerse salon penceresini aç","expected":{"kind":"automation","triggers":[{"type":"numeric_state","entity":"sensor.living_room_co2","above":1000}],"actions":[{"op":"cover.open_cover","entity":"cover.living_room_window"}]}}
+{"query":"Çocuk odasının ışığını söndür","expected":{"kind":"command","actions":[{"op":"light.turn_off","entity":"light.kids_room"}]}}
+{"query":"Müziği durdur","expected":{"kind":"command","actions":[{"op":"media_player.media_pause","entity":"media_player.music_system"}]}}
+{"query":"Doğalgazı kes","expected":{"kind":"command","actions":[{"op":"valve.close_valve","entity":"valve.kitchen_gas"}]}}
+{"query":"Kurutma makinesini çalıştır ve banyo ışığını kapat","expected":{"kind":"command","actions":[{"op":"switch.turn_on","entity":"switch.dryer"},{"op":"light.turn_off","entity":"light.bathroom"}]}}
+{"query":"Kahve makinesini çalıştır","expected":{"kind":"reject","reason":"unsupported_device"}}
+{"query":"Ev modunu tatil yap","expected":{"kind":"command","actions":[{"op":"select.select_option","entity":"select.home_mode","params":{"option":"holiday"}}]}}
