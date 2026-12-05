@@ -2,3 +2,6 @@
 
 # Tests (python -m pytest)
 pytest>=8
+
+# Inspect TUI (demo/tui.py); tests/test_tui.py is skipped without it
+textual>=8.2

@@ -80,6 +80,23 @@ Diğer modlar (seçenekler `demo/cli.py`'ye aynen geçer):
 
 Başka bir GGUF denemek için: `HOMELOOP_MODEL=/yol/model.gguf ./start.sh`. Test isteklerini `demo/cases.jsonl`'a ekleyebilirsin (satır başına `{"query": ..., "expected": {...}}`); bizim yazmadığımız istekler en değerli olanlar.
 
+### Sonuçları incele ve elle dene (TUI)
+
+`demo/tui.py` eval raporlarını terminalde açar (Textual, `pip install -r requirements-dev.txt`). Üç rapor türünü okur: `--batch --out`, `--dialogs --out` ve `tools/massive_eval.py` çıktısı.
+
+```bash
+python3 demo/tui.py                                    # sadece Dene sekmesi
+python3 demo/tui.py yeni.json                          # raporu gez
+python3 demo/tui.py yeni.json --compare eski.json      # durumu değişen satırlar (ör. wrong → act_ok)
+```
+
+- **Results:** `/` ile filtrele; kelimelerin hepsi geçmeli, `-kelime` hariç tutar (`wrong lightdim`, `missed -coffee`). Seçili satırın yanında kaydın tamamı ve isteğin bugünkü koddaki check kararı görünür.
+- **Compare:** iki raporda durumu değişen satırlar, iki kayıt yan yana.
+- **Try:** istek yaz; check kararı hemen görünür, model gerekiyorsa cevabı ve takip sorusu gelir. `t` seçili satırın isteğini burada çalıştırır.
+- `s` seçili satırı (ya da son denemeyi) `edges.jsonl`'a ekler (`--edges` ile başka dosya). Satırda `expected` yoktur: doğru cevap kararlaştırılınca elle yazılıp `demo/cases.jsonl`'a taşınır.
+
+llama-server ilk model isteğinde başlar ve TUI kapanınca durur; sadece rapor gezerken model hiç yüklenmez. `--model`, `--server` gibi seçenekler `demo/cli.py` ile aynıdır.
+
 ### Model karşılaştırması
 
 35 test isteği, aynı prompt, grammar açık, Q4_K_M (2026-12-04). "Tam" = JSON'un tamamı doğru.
@@ -116,7 +133,10 @@ Testler (model gerekmez): `.venv/bin/python -m pip install -r requirements-dev.t
 | `demo/dialog_eval.py`, `demo/dialog_cases.jsonl` | Çok turlu eval: her turda beklenen soru ya da çıktı |
 | `homes/lexicon.yaml` | Kontrolün cihaz/oda/eylem kelimeleri (Türkçe + İngilizce) |
 | `demo/cases.jsonl` | Batch modu için 35 test isteği ve beklenen çıktıları |
+| `demo/tui.py`, `demo/reports.py` | Rapor gezme, karşılaştırma ve elle deneme arayüzü (Textual) |
+| `tools/massive_eval.py` | MASSIVE tr-TR iot üzerinde davranış eval'i (veri repoda değil, nasıl indirileceği dosyada) |
 | `tests/test_check.py`, `tests/test_dialog.py` | İstek kontrolünün ve takip sorusunun testleri |
+| `tests/test_reports.py`, `tests/test_tui.py` | Rapor okuma ve TUI testleri (TUI'ye sahte model verilir) |
 
 ## Nasıl çalışır
 

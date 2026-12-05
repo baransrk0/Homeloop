@@ -9,3 +9,6 @@ models/
 
 # OS
 .DS_Store
+
+# Rows saved from the inspect TUI (demo/tui.py), to review before they become test cases
+edges.jsonl

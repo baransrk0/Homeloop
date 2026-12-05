@@ -254,30 +254,32 @@ def repl(client: Client, setup: Setup, args: argparse.Namespace) -> int:
         except ServerError as e:
             print(f"  error: {e}")
             continue
-        pending, r = s.pending, s.result
-        if s.cancelled:
-            print("  iptal edildi")
-            continue
-        if r is None:
-            print(f"  {question(pending, setup.names)}")
-            continue
-        if r.plan and r.plan.decision.startswith("ask_"):
-            print(f"  check: {r.plan.reason}")
-            print(f"  {question(pending, setup.names)}")
-            continue
-        c = r.completion
-        stats = [f"{c.seconds:.2f} s", f"{c.completion_tokens} tokens"]
-        if not r.grammar_ok:  # --no-grammar, a cut-off reply, or a check clarify with more than 2 options
-            stats.append("⚠ not allowed by the home grammar")
-        if c.finish_reason == "length":
-            stats.append(f"cut off at --max-tokens {args.max_tokens}")
-        if r.plan:
-            print(f"  check: {r.plan.reason}")
-        print(r.text)
-        print(f"  {describe(r.output, setup.names)}")
-        print("  " + " · ".join(stats))
-        if pending:
-            print(f"  {question(pending, setup.names)}")
+        pending = s.pending
+        for line in turn_lines(s, setup, args):
+            print(line)
+
+
+def turn_lines(s: Step, setup: Setup, args: argparse.Namespace, show_check: bool = True) -> list[str]:
+    """What one turn shows: the check, the reply and the question left open (repl and demo/tui.py,
+    which shows the check before the model answers and so passes show_check=False)."""
+    r, pending = s.result, s.pending
+    if s.cancelled:
+        return ["  iptal edildi"]
+    if r is None:
+        return [f"  {question(pending, setup.names)}"]
+    if r.plan and r.plan.decision.startswith("ask_"):
+        return ([f"  check: {r.plan.reason}"] if show_check else []) + [f"  {question(pending, setup.names)}"]
+    c = r.completion
+    stats = [f"{c.seconds:.2f} s", f"{c.completion_tokens} tokens"]
+    if not r.grammar_ok:  # --no-grammar, a cut-off reply, or a check clarify with more than 2 options
+        stats.append("⚠ not allowed by the home grammar")
+    if c.finish_reason == "length":
+        stats.append(f"cut off at --max-tokens {args.max_tokens}")
+    lines = [f"  check: {r.plan.reason}"] if r.plan and show_check else []
+    lines += [r.text, f"  {describe(r.output, setup.names)}", "  " + " · ".join(stats)]
+    if pending:
+        lines.append(f"  {question(pending, setup.names)}")
+    return lines
 
 
 def dialogs(client: Client, setup: Setup, cases: list[dict], args: argparse.Namespace) -> int:
