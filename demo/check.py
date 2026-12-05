@@ -111,6 +111,9 @@ class Checker:
     def _validate(self, lexicon: dict) -> None:
         problems = []
         rooms = set(lexicon["rooms"]) | {WHOLE_HOUSE}
+        # YAML 1.1 reads bare on/off/yes/no as booleans; a group name must stay text
+        problems += [f"lexicon action group {k!r} is not text: quote it" for k in self.action_services
+                     if not isinstance(k, str)]
         for kind, parent in self.parents.items():
             if parent is not None and parent not in self.parents:
                 problems.append(f"lexicon kind {kind}: unknown parent {parent!r}")

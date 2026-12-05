@@ -169,3 +169,10 @@ def test_an_ambiguous_device_next_to_a_clear_one_is_asked_and_the_clear_one_kept
     plan = CHECKER.plan("Işığı aç ve klimayı kapat")
     assert plan.decision == "clarify"
     assert len(plan.candidates) == 12 and plan.keep == ["climate.living_room"]
+
+
+def test_action_groups_are_named_by_text() -> None:
+    """A bare `on:` key is True in YAML: the check then showed "kapat→False" (2026-12-05)."""
+    assert CHECKER.plan("Salon ışığını kapat").reason.count("kapat→off") == 1
+    with pytest.raises(ValueError, match="not text"):
+        Checker(HOME, dict(LEXICON, actions={True: {"words": ["aç"]}}))

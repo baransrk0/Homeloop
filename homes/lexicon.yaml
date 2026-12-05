@@ -101,10 +101,11 @@ verbs:
 # services: what the word can mean. A device word with no room is asked about when two or more devices
 # can do it ("kapıyı aç": unlock or open the opener, 2026-12-04 the model unlocked the door unasked);
 # "kilitle" fits only the lock. A group without services (set) may mean any service.
+# Quote "on" / "off": YAML reads them bare as True / False (the check showed "kapat→False").
 actions:
-  on:     {words: [aç, yak, başlat, çalıştır, oynat, turn on, switch on, open, start, play],
+  "on":   {words: [aç, yak, başlat, çalıştır, oynat, turn on, switch on, open, start, play],
            services: [turn_on, open_cover, open_valve, unlock, media_play, set_hvac_mode]}
-  off:    {words: [kapat, söndür, durdur, kes, sustur, duraklat, turn off, switch off, close, stop, pause],
+  "off":  {words: [kapat, söndür, durdur, kes, sustur, duraklat, turn off, switch off, close, stop, pause],
            services: [turn_off, close_cover, close_valve, media_pause, set_hvac_mode]}
   lock:   {words: [kilitle, lock$], services: [lock]}
   unlock: {words: [unlock], services: [unlock]}
