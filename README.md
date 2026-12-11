@@ -47,6 +47,18 @@ Grammar tek başına sadece biçimi garanti eder: evdeki her cihaz her istek iç
 
 `--no-check` kontrolü kapatır (tam grammar ile karşılaştırma için).
 
+### Ev durumu (state)
+
+Evin anlık durumu, bit-packing rehberindeki gibi tek bir byte vektöründe tutulur (`demo/state.py`, ayrıntılar `docs/state-bitpacking.md`): byte 0 şema sürümü, sonra ON / OPEN / MOTION / ALARM / LOCKED bitboard'ları (cihaz başına bir bit), sonra parlaklık, sıcaklık, konum gibi değerlerin slot'ları. Genişletilmiş ev 83 byte tutar (aynı durum JSON olarak 1.855 byte). Düzen de grammar gibi cihaz kaydından üretilir.
+
+```bash
+./start.sh --state homes/demo-home-extended.state.yaml     # komutları duruma karşı kontrol et
+./start.sh --state homes/demo-home-extended.state.yaml --show-state   # byte düzeni, hex, okunur metin
+python3 demo/state.py homes/demo-home-extended.yaml        # sadece byte düzeni
+```
+
+`--state` ile model çıktısından sonra bir çözücü çalışır: zaten istenen durumdaki cihazın komutu atlanır, aynı alana farklı değer yazan iki komut varsa hiçbiri uygulanmaz, geri kalan yazılır ve yeni durum okunur. Model durumu varsayılan olarak görmez; `--state-in-prompt` isteğin ilgili cihazlarının durumunu prompt'a ekler (karşılaştırma için). `--batch` durumsuz kalır.
+
 Diğer modlar (seçenekler `demo/cli.py`'ye aynen geçer):
 
 ```bash
@@ -95,6 +107,10 @@ Testler (model gerekmez): `.venv/bin/python -m pip install -r requirements-dev.t
 | `homes/lexicon.yaml` | Kontrolün cihaz/oda/eylem kelimeleri (Türkçe + İngilizce) |
 | `demo/cases.jsonl` | Batch modu için 35 test isteği ve beklenen çıktıları |
 | `tests/test_check.py` | İstek kontrolünün testleri |
+| `demo/state.py` | Ev durumu: bit-packed vektör, çözücü (no-op / çakışma), okunur metin, XOR fark |
+| `homes/demo-home-extended.state.yaml` | `--state` için örnek durum |
+| `docs/state-bitpacking.md` | Bit-packing rehberinin bu evdeki uygulaması ve açık soruların cevapları |
+| `tests/test_state.py` | Durum ve çözücü testleri (rehberin örnek byte'ları dahil) |
 
 ## Nasıl çalışır
 
