@@ -1,0 +1,14 @@
+# Sample state snapshot for homes/demo-home-extended.yaml (demo/cli.py --state).
+# entity id: state, or {state: ..., <field>: ...}. Unlisted devices are off / closed / unlocked,
+# blinds at 0 %, values at their lowest. Fields per domain: see demo/state.py slot_spec().
+# Quote "on"/"off" or leave them bare; both are read as on/off.
+light.living_room: {state: "on", brightness_pct: 70}
+light.living_room_strip: {state: "on", brightness_pct: 40, rgb_color: [255, 120, 0]}
+light.hallway: "on"
+climate.living_room: {hvac_mode: cool, temperature: 24}
+climate.combi_boiler: {hvac_mode: heat, temperature: 21}
+cover.bedroom_blind: {state: open, position: 60}
+media_player.living_room_tv: playing
+lock.front_door: locked
+select.home_mode: {option: night}
+binary_sensor.living_room_motion: "on"
