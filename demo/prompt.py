@@ -1,7 +1,8 @@
 """Chat messages for the demo: rules + device list (system), few-shot examples, then the query.
 
 The model never sees the GBNF. It learns the home from this prompt; llama-server applies the
-grammar while decoding (CLAUDE.md, "Design decisions"). No device state in this version.
+grammar while decoding (CLAUDE.md, "Design decisions"). Device state is added only with
+--state-in-prompt (evaluation condition (b)); by default the model never sees it.
 """
 from __future__ import annotations
 
@@ -173,11 +174,18 @@ def state_values(entities: list[dict]) -> str:
     return "\nState values for \"to\" and \"state\":\n" + "\n".join(rows) + "\n"
 
 
-def build_messages(registry: dict, query: str, few_shot: bool = True) -> list[dict]:
+def build_messages(registry: dict, query: str, few_shot: bool = True,
+                   state: list[str] | None = None) -> list[dict]:
+    """state: decoded device lines (demo/state.py describe()), only with --state-in-prompt.
+
+    They go after the fixed system prompt and the examples, so the cached prefix stays the same.
+    """
     messages = [{"role": "system", "content": system_prompt(registry)}]
     if few_shot:
         for example_query, output in EXAMPLES:
             messages.append({"role": "user", "content": example_query})
             messages.append({"role": "assistant", "content": compact(output)})
+    if state:
+        query = "Current state:\n" + "\n".join(state) + "\n\nRequest: " + query
     messages.append({"role": "user", "content": query})
     return messages

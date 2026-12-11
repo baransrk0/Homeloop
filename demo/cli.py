@@ -37,6 +37,7 @@ from grammar_gen import generate  # noqa: E402
 from llama_server import Client, Completion, LocalServer, ServerError  # noqa: E402
 from prompt import EXAMPLES, build_messages, compact, display_name  # noqa: E402
 from score import Score, score, summarize  # noqa: E402
+from state import Layout, Resolution, changed, layout_table, resolve  # noqa: E402
 
 DEFAULT_MODEL = ROOT / "models" / "Qwen3-1.7B-Q4_K_M.gguf"
 DEFAULT_HOME = ROOT / "homes" / "demo-home-extended.yaml"
@@ -51,6 +52,8 @@ class Setup:
     grammar: Grammar
     names: dict[str, str]   # entity id -> display name
     checker: Checker | None
+    layout: Layout
+    state: int | None       # packed home state (demo/state.py); None without --state
 
 
 @dataclass
@@ -101,7 +104,16 @@ def load_setup(args: argparse.Namespace) -> Setup:
             checker = Checker(registry, yaml.safe_load(args.lexicon.read_text(encoding="utf-8")))
         except ValueError as e:
             fail(f"{e}\n  (fix {rel(args.home)} or {rel(args.lexicon)}, or run with --no-check)")
-    return Setup(registry, grammar_text, grammar, names, checker)
+    layout = Layout.from_registry(registry)
+    vector = None
+    if args.state:
+        if not args.state.is_file():
+            fail(f"file not found: {args.state}")
+        try:
+            vector = layout.from_snapshot(yaml.safe_load(args.state.read_text(encoding="utf-8")))
+        except ValueError as e:
+            fail(f"{rel(args.state)}: {e}")
+    return Setup(registry, grammar_text, grammar, names, checker, layout, vector)
 
 
 def load_cases(path: Path, grammar: Grammar) -> list[dict]:
@@ -137,8 +149,11 @@ def resolve_model(arg: Path | None) -> Path:
 
 # ---------------------------------------------------------------- asking the model
 def ask(client: Client, setup: Setup, query: str, args: argparse.Namespace) -> Result:
-    messages = build_messages(setup.registry, query, few_shot=not args.zero_shot)
     plan = setup.checker.plan(query) if setup.checker else None
+    state_text = None
+    if args.state_in_prompt:   # only the devices the check left, when it narrowed (PDF "SLM ile köprü")
+        state_text = setup.layout.describe(setup.state, plan.candidates if plan and plan.candidates else None)
+    messages = build_messages(setup.registry, query, few_shot=not args.zero_shot, state=state_text)
     grammar = None if args.no_grammar else (plan.grammar if plan else setup.grammar_text)
     completion = client.chat(messages, grammar,
                              max_tokens=args.max_tokens, temperature=args.temperature, seed=args.seed)
@@ -227,7 +242,28 @@ def repl(client: Client, setup: Setup, args: argparse.Namespace) -> int:
             print(f"  check: {r.plan.reason}")
         print(r.text)
         print(f"  {describe(r.output, setup.names)}")
+        if setup.state is not None and r.output and r.output.get("kind") == "command":
+            res = resolve(setup.layout, setup.state, r.output.get("actions") or [])
+            print(f"  state: {state_line(setup, res)}")
+            setup.state = res.new
         print("  " + " · ".join(stats))
+
+
+def state_line(setup: Setup, res: Resolution) -> str:
+    """What the resolver did with a command: refused, skipped as already done, or the fields it wrote."""
+    if res.errors:
+        return "refused, nothing applied: " + "; ".join(res.errors)
+    if res.conflicts:
+        pairs = [f"{a['op']} vs {b['op']} on {a['entity']}" for a, b in res.conflicts]
+        return "refused, nothing applied: conflicting actions " + "; ".join(pairs)
+    parts = []
+    if res.noops:
+        parts.append("already as asked: " + ", ".join(a["entity"] for a in res.noops))
+    written = changed(setup.layout, res.old, res.new)
+    if written:
+        ids = list(dict.fromkeys(w.split()[0] for w in written))
+        parts.append("now " + "; ".join(setup.layout.describe(res.new, ids)))
+    return " · ".join(parts) or "no change"
 
 
 def batch(client: Client, setup: Setup, cases: list[dict], args: argparse.Namespace) -> int:
@@ -291,6 +327,15 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                    help="decode without any grammar, to compare (implies --no-check; replies are still "
                         "checked against the home grammar)")
     p.add_argument("--show-prompt", action="store_true", help="print the chat messages and exit")
+    p.add_argument("--state", type=Path, metavar="SNAPSHOT.yaml",
+                   help="interactive only: start from this home state, check each command against it "
+                        "(skip what is already as asked, refuse conflicts) and keep the new state "
+                        "(e.g. homes/demo-home-extended.state.yaml)")
+    p.add_argument("--state-in-prompt", action="store_true",
+                   help="with --state: also give the model the decoded state of the devices the request "
+                        "check left (evaluation condition (b); off by default)")
+    p.add_argument("--show-state", action="store_true",
+                   help="print the state vector's byte layout, bytes and decoded text, then exit")
     p.add_argument("--model", type=Path, help="GGUF model (default: $HOMELOOP_MODEL or models/...)")
     p.add_argument("--home", type=Path, default=DEFAULT_HOME, help="home registry YAML")
     p.add_argument("--grammar", type=Path, default=DEFAULT_GRAMMAR, help="GBNF generated from --home")
@@ -304,6 +349,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     args = p.parse_args(argv)
     if args.out and not args.batch:
         p.error("--out needs --batch")
+    if args.state and args.batch:
+        p.error("--state is for the interactive demo; --batch stays stateless (condition (a))")
+    if args.state_in_prompt and not args.state:
+        p.error("--state-in-prompt needs --state")
     args.no_check = args.no_check or args.no_grammar
     return args
 
@@ -311,8 +360,15 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     setup = load_setup(args)
+    if args.show_state:
+        vector = setup.layout.empty() if setup.state is None else setup.state
+        print("\n".join(layout_table(setup.layout)))
+        print(f"\n{setup.layout.to_bytes(vector).hex(' ')}\n{setup.layout.summary(vector)}")
+        print("\n".join(setup.layout.describe(vector)))
+        return 0
     if args.show_prompt:
-        for m in build_messages(setup.registry, "<query>", few_shot=not args.zero_shot):
+        state_text = setup.layout.describe(setup.state) if args.state_in_prompt else None
+        for m in build_messages(setup.registry, "<query>", few_shot=not args.zero_shot, state=state_text):
             print(f"--- {m['role']}\n{m['content']}")
         return 0
     cases = load_cases(args.batch, setup.grammar) if args.batch else None
