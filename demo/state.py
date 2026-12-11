@@ -14,18 +14,16 @@ resolver is the team's rule (2026-11-27): no-op when (old & M) == T, conflict wh
 write the same bits with different values, new = (old & ~M) | T.
 
 The layout is generated from the registry, like the grammar, and every range is the grammar's own
-range, so any command the grammar allows fits its field. The model never reads the bits: describe()
-turns the vector into short text for people and, only when asked (--state-in-prompt), for the prompt.
-Numeric sensor readings are telemetry and stay out of the vector.
+range, so any command the grammar allows fits its field. State words are the grammar's state words
+(grammar_gen.DOMAIN_STATES). The model never reads the bits: describe() turns the vector into short
+text for people and, only when asked (--state-in-prompt), for the prompt. Numeric sensor readings
+are telemetry and stay out of the vector.
 """
 from __future__ import annotations
 
-import sys
 from dataclasses import dataclass, field
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
-from grammar_gen import domain_of  # noqa: E402
+from grammar_gen import ACTION_DOMAINS, SIMPLE_SERVICES, domain_of
 
 # Bump when the layout of an existing home changes (order, widths, boards). A stored vector
 # carries it in byte 0; decode() refuses another version. tests/test_state.py pins the layout.
@@ -41,11 +39,26 @@ SENSOR_BOARD = {"door_contact": "OPEN", "window_contact": "OPEN", "refrigerator"
                 "motion": "MOTION", "presence": "MOTION",
                 "gas": "ALARM", "flame": "ALARM", "smoke": "ALARM", "leak": "ALARM", "rain": "ALARM",
                 "panic_button": "ALARM"}
-# Bit = 1 / bit = 0, as Home Assistant states (snapshot input and describe() output).
-BOARD_STATES = {"ON": ("on", "off"), "OPEN": ("open", "closed"), "LOCKED": ("locked", "unlocked"),
-                "MOTION": ("on", "off"), "ALARM": ("on", "off")}
-PLAYBACK = ("on", "playing", "paused")   # media_player slot; "off" is the ON bit
-PERCENT = (0, 100)                         # brightness_pct and position; 0 = none / closed
+# Board bit 1 / 0 in the domain's own state words (grammar_gen.DOMAIN_STATES; a test keeps them in step).
+# camera and media_player say more than on/off: their slot holds the rest.
+BIT_WORDS = {"lock": ("locked", "unlocked"), "cover": ("open", "closed"), "valve": ("open", "closed")}
+ON_OFF = ("on", "off")
+CAMERA_MODES = ("streaming", "recording")   # camera slot; bit 0 = "idle"
+PLAYBACK = ("on", "playing", "paused")      # media_player slot; bit 0 = "off" ("idle" is read as "on")
+PERCENT = (0, 100)                          # brightness_pct and position
+RGB = ("red", "green", "blue")
+
+# Services the resolver accepts per domain: the grammar's (allowlist; a sensor has none).
+SERVICES = {dom: set(SIMPLE_SERVICES.get(dom, ())) for dom in ACTION_DOMAINS}
+SERVICES["light"] |= {"turn_on", "turn_off"}
+SERVICES["climate"] |= {"set_temperature", "set_hvac_mode"}
+SERVICES["fan"] |= {"set_preset_mode"}
+SERVICES["cover"] |= {"set_cover_position"}
+SERVICES["select"] |= {"select_option"}
+BIT_SERVICES = {"turn_on": 1, "turn_off": 0, "lock": 1, "unlock": 0,
+                "open_cover": 1, "close_cover": 0, "open_valve": 1, "close_valve": 0}
+VALUE_SERVICES = {"set_temperature": "temperature", "set_hvac_mode": "hvac_mode",
+                  "set_preset_mode": "preset_mode", "select_option": "option"}
 
 
 @dataclass(frozen=True)
@@ -88,7 +101,7 @@ def range_field(bit: int, lo: int, hi: int) -> Field:
     return Field(bit, bits_for(hi - lo + 1), lo, hi)
 
 
-def enum_field(bit: int, names: list) -> Field:
+def enum_field(bit: int, names) -> Field:
     names = tuple(str(n) for n in names)
     return Field(bit, bits_for(len(names)), names=names)
 
@@ -100,7 +113,7 @@ def slot_spec(entity: dict) -> list[tuple[str, str, object]]:
         modes = entity.get("color_modes") or []
         if modes == ["onoff"]:
             return []
-        rgb = [(c, "range", (0, 255)) for c in ("red", "green", "blue")] if "rgb" in modes else []
+        rgb = [(c, "range", (0, 255)) for c in RGB] if "rgb" in modes else []
         return [("brightness_pct", "range", PERCENT)] + rgb
     if dom == "climate":
         spec = []
@@ -113,6 +126,8 @@ def slot_spec(entity: dict) -> list[tuple[str, str, object]]:
         return [("position", "range", (entity["position"]["min"], entity["position"]["max"]))]
     if dom == "fan" and entity.get("preset_modes"):
         return [("preset_mode", "enum", entity["preset_modes"])]
+    if dom == "camera":
+        return [("mode", "enum", CAMERA_MODES)]
     if dom == "media_player":
         return [("playback", "enum", PLAYBACK)]
     if dom == "select":
@@ -130,10 +145,22 @@ def board_of(entity: dict) -> str | None:
     return DOMAIN_BOARD.get(dom)
 
 
+def rgb_writes(rgb: object) -> dict[str, object]:
+    if not (isinstance(rgb, list) and len(rgb) == 3):
+        raise ValueError(f"rgb_color {rgb!r} is not [r,g,b]")
+    return dict(zip(RGB, rgb))
+
+
+def end_position(f: Field, is_open: bool) -> int:
+    """Open = top, closed = bottom, so a blind at 30 % is neither "already open" nor "already closed"."""
+    return f.hi if is_open else f.lo
+
+
 @dataclass
 class Layout:
     entities: list[dict]
     index: dict[str, int]                          # entity id -> device index (bit in every board)
+    boards: dict[str, str]                         # entity id -> its board (devices with a state bit)
     board_offset: dict[str, int]                   # board -> byte offset
     board_bytes: int
     fields: dict[str, dict[str, Field]]            # entity id -> field name -> Field ("state" = board bit)
@@ -146,6 +173,7 @@ class Layout:
         words = -(-len(entities) // WORD_BITS)     # 73 devices -> 3 uint32 words per board
         board_bytes = words * WORD_BITS // 8
         board_offset = {b: 1 + i * board_bytes for i, b in enumerate(BOARDS)}
+        boards: dict[str, str] = {}
         fields: dict[str, dict[str, Field]] = {}
         slots: dict[str, tuple[int, int]] = {}
         offset = 1 + len(BOARDS) * board_bytes
@@ -153,6 +181,7 @@ class Layout:
             own: dict[str, Field] = {}
             board = board_of(e)
             if board:
+                boards[e["id"]] = board
                 own["state"] = Field(board_offset[board] * 8 + i, 1)
             bit = offset * 8
             for name, kind, spec in slot_spec(e):
@@ -165,7 +194,7 @@ class Layout:
                 offset += used
             fields[e["id"]] = own
         index = {e["id"]: i for i, e in enumerate(entities)}
-        return cls(entities, index, board_offset, board_bytes, fields, slots, offset)
+        return cls(entities, index, boards, board_offset, board_bytes, fields, slots, offset)
 
     # ------------------------------------------------------------ vectors
     def to_bytes(self, vector: int) -> bytes:
@@ -179,14 +208,25 @@ class Layout:
         return int.from_bytes(data, "little")
 
     def empty(self) -> int:
-        """Everything off / closed / unlocked, values at their lowest, first enum value."""
-        return SCHEMA_VERSION
+        """Everything off / closed / unlocked / idle, values at their lowest, first enum value.
+
+        Lights keep full brightness while off, so turning one on without a value reads back at 100 %.
+        """
+        vector = SCHEMA_VERSION
+        for own in self.fields.values():
+            if "brightness_pct" in own:
+                vector |= own["brightness_pct"].encode(own["brightness_pct"].hi)
+        return vector
 
     def get(self, vector: int, eid: str, name: str = "state") -> object:
         return self.fields[eid][name].decode(vector)
 
+    def bit_words(self, eid: str) -> tuple[str, str]:
+        dom = domain_of(eid)
+        return BIT_WORDS.get(dom, ON_OFF)
+
     def board_mask(self, ids: list[str]) -> int:
-        """Group mask over the device bits (PDF "Grup maskeleri"): shift it to a board with board()."""
+        """Group mask over the device bits (PDF "Grup maskeleri"): AND it with board()."""
         m = 0
         for eid in ids:
             m |= 1 << self.index[eid]
@@ -228,10 +268,7 @@ class Layout:
             else:
                 raise ValueError("has no state")
         if "rgb_color" in values and "red" in own:
-            rgb = values.pop("rgb_color")
-            if not (isinstance(rgb, list) and len(rgb) == 3):
-                raise ValueError(f"rgb_color {rgb!r} is not [r,g,b]")
-            writes.update(zip(("red", "green", "blue"), rgb))
+            writes.update(rgb_writes(values.pop("rgb_color")))
         for name, value in values.items():
             if name not in own or name == "state":
                 raise ValueError(f"unknown field {name!r} (has {', '.join(own) or 'none'})")
@@ -241,27 +278,27 @@ class Layout:
         return writes
 
     def _state_writes(self, eid: str, state: str) -> dict[str, object]:
-        f = self.fields[eid]
-        board = self._board_name(f["state"])
-        if "playback" in f:                        # media_player: off | on | idle | playing | paused
+        own = self.fields[eid]
+        if "mode" in own:                          # camera: idle | streaming | recording
+            return {"state": 0} if state == "idle" else {"state": 1, "mode": state}
+        if "playback" in own:                      # media_player: off | on | idle | playing | paused
             if state == "off":
                 return {"state": 0}
             return {"state": 1, "playback": "on" if state == "idle" else state}
-        on, off = BOARD_STATES[board]
+        on, off = self.bit_words(eid)
         if state not in (on, off):
             raise ValueError(f"state {state!r}, expected {on} or {off}")
         writes: dict[str, object] = {"state": int(state == on)}
-        if "position" in f:                        # open = top, closed = bottom, unless a position is given
-            writes["position"] = f["position"].hi if state == on else f["position"].lo
-        if "brightness_pct" in f and state == on:  # "on" alone = full brightness, unless one is given
-            writes["brightness_pct"] = f["brightness_pct"].hi
+        if "position" in own:                      # a given position still wins (written after)
+            writes["position"] = end_position(own["position"], state == on)
         return writes
 
     # ------------------------------------------------------------ text out
     def describe(self, vector: int, ids: list[str] | None = None) -> list[str]:
         """One line per device, decoded values only (PDF "Modele verilen durum metni").
 
-        Values that mean nothing in the current state are left out: brightness of a light that is off.
+        Words are the grammar's state words. Values that mean nothing in the current state are
+        left out: the brightness of a light that is off, the target of a climate that is off.
         """
         lines = []
         for e in self.entities:
@@ -269,82 +306,91 @@ class Layout:
             own = self.fields[eid]
             if not own or (ids is not None and eid not in ids):
                 continue
-            parts = []
+            words: list[str] = []
             on = True
             if "state" in own:
-                board = self._board_name(own["state"])
                 on = bool(own["state"].decode(vector))
-                parts.append(BOARD_STATES[board][0 if on else 1])
-            if own.get("hvac_mode") and own["hvac_mode"].decode(vector) == "off":
-                on = False                         # climate off: its target means nothing
-            for name, f in own.items():
-                if name == "state" or (not on and name != "hvac_mode"):
-                    continue
-                value = f.decode(vector)
-                if name == "playback":
-                    parts[0] = str(value)          # media_player: on | playing | paused instead of on
-                elif name == "hvac_mode":
-                    parts.insert(0, str(value))
-                elif name in ("red", "green", "blue"):
-                    continue
-                else:
-                    parts.append(f"{name}={value}")
-            if "red" in own and on:
-                parts.append("rgb_color=[{},{},{}]".format(*(own[c].decode(vector) for c in ("red", "green", "blue"))))
-            lines.append(f"{eid} {' '.join(parts)}")
+                words.append(self.bit_words(eid)[0 if on else 1])
+            if "mode" in own:
+                words = [str(own["mode"].decode(vector)) if on else "idle"]
+            if "playback" in own and on:
+                words = [str(own["playback"].decode(vector))]
+            if "hvac_mode" in own:
+                mode = own["hvac_mode"].decode(vector)
+                words.append(str(mode))
+                on = mode != "off"
+            if on:
+                for name in ("brightness_pct", "temperature", "position", "preset_mode", "option"):
+                    if name in own:
+                        words.append(f"{name}={own[name].decode(vector)}")
+                if "red" in own:
+                    words.append("rgb_color=[{},{},{}]".format(*(own[c].decode(vector) for c in RGB)))
+            lines.append(f"{eid} {' '.join(words)}")
         return lines
-
-    def _board_name(self, f: Field) -> str:
-        return next(b for b in BOARDS if f.bit // 8 - self.board_offset[b] in range(self.board_bytes))
 
     def summary(self, vector: int) -> str:
         """Counts straight off the boards (popcount), as in the PDF's "Toplu komutlar ve sorgular"."""
         counts = [f"{name.lower()} {bin(self.board(vector, name)).count('1')}" for name in BOARDS]
         return f"{self.size} bytes · " + " · ".join(counts)
 
+    def report(self, vector: int) -> list[str]:
+        """Byte map, hex and decoded text: the debugging view the guide asks for (cli.py --show-state)."""
+        rows = ["offset  size  content", f"{0:>6}  {1:>4}  schema version"]
+        for b in BOARDS:
+            rows.append(f"{self.board_offset[b]:>6}  {self.board_bytes:>4}  {b} bitboard "
+                        f"({self.board_bytes // 4} x uint32 LE)")
+        for eid, (off, size) in self.slot_offset.items():
+            parts = [f"{n} {f.width}b" for n, f in self.fields[eid].items() if n != "state"]
+            rows.append(f"{off:>6}  {size:>4}  {eid}: {', '.join(parts)}")
+        rows += [f"total {self.size} bytes", "", self.to_bytes(vector).hex(" "), self.summary(vector)]
+        return rows + self.describe(vector)
+
 
 # ---------------------------------------------------------------- commands -> masks
-def action_writes(layout: Layout, action: dict) -> dict[str, object]:
+def check_shape(action: object) -> tuple[str, str, str, dict]:
+    """An action as the grammar writes it, or ValueError (replies are untrusted with --no-grammar)."""
+    if not isinstance(action, dict):
+        raise ValueError(f"action {action!r} is not an object")
+    op, eid, params = action.get("op"), action.get("entity"), action.get("params", {})
+    if not (isinstance(op, str) and "." in op and isinstance(eid, str) and isinstance(params, dict)):
+        raise ValueError(f"action {action!r} needs a string op <domain>.<service>, a string entity "
+                         f"and optional params object")
+    dom, service = op.split(".", 1)
+    return dom, service, eid, dict(params)
+
+
+def action_writes(layout: Layout, action: object) -> dict[str, object]:
     """What one action sets on its device, field by field. Raises ValueError if it cannot."""
-    eid, op, params = action["entity"], action["op"], dict(action.get("params") or {})
+    dom, service, eid, params = check_shape(action)
+    op = f"{dom}.{service}"
     if eid not in layout.fields:
         raise ValueError(f"{eid} is not in this home")
+    if dom != domain_of(eid) or service not in SERVICES.get(dom, ()):
+        raise ValueError(f"{op} is not a service of {eid}")
     own = layout.fields[eid]
-    dom, service = op.split(".", 1)
-    if dom != domain_of(eid):
-        raise ValueError(f"{op} does not apply to {eid}")
     writes: dict[str, object] = {}
-    if service in ("turn_on", "turn_off", "lock", "unlock", "open_cover", "close_cover",
-                   "open_valve", "close_valve") and "state" in own:
-        writes["state"] = int(service in ("turn_on", "lock", "open_cover", "open_valve"))
+    if service in BIT_SERVICES:
+        writes["state"] = BIT_SERVICES[service]
+        if "position" in own and dom == "cover":
+            writes["position"] = end_position(own["position"], service == "open_cover")
         if service == "turn_off" and "playback" in own:
-            writes["playback"] = "on"
-        if "position" in own and service in ("open_cover", "close_cover"):
-            p = own["position"]           # open = top, closed = bottom: a blind at 30 % is not "open"
-            writes["position"] = p.hi if service == "open_cover" else p.lo
-    elif service in ("media_play", "media_pause") and "playback" in own:
+            writes["playback"] = "on"              # off forgets playing / paused
+        if service == "turn_on":
+            if "brightness_pct" in params:
+                writes["brightness_pct"] = params.pop("brightness_pct")
+            if "rgb_color" in params:
+                writes.update(rgb_writes(params.pop("rgb_color")))
+    elif service in ("media_play", "media_pause"):
         writes.update(state=1, playback="playing" if service == "media_play" else "paused")
-    elif service == "set_cover_position" and "position" in own:
-        writes.update(position=params.pop("position", None))
-        writes["state"] = int(isinstance(writes["position"], int) and writes["position"] > own["position"].lo)
-    elif service == "set_temperature" and "temperature" in own:
-        writes["temperature"] = params.pop("temperature", None)
-    elif service == "set_hvac_mode" and "hvac_mode" in own:
-        writes["hvac_mode"] = params.pop("hvac_mode", None)
-    elif service == "set_preset_mode" and "preset_mode" in own:
-        writes.update(state=1, preset_mode=params.pop("preset_mode", None))
-    elif service == "select_option" and "option" in own:
-        writes["option"] = params.pop("option", None)
+    elif service == "set_cover_position":
+        position = params.pop("position", None)
+        writes.update(position=position,
+                      state=int(isinstance(position, int) and "position" in own and position > own["position"].lo))
     else:
-        raise ValueError(f"{op} cannot be applied to {eid}")
-    if service == "turn_on":
-        if "brightness_pct" in params:
-            writes["brightness_pct"] = params.pop("brightness_pct")
-        if "rgb_color" in params:
-            rgb = params.pop("rgb_color")
-            if not (isinstance(rgb, list) and len(rgb) == 3):
-                raise ValueError(f"rgb_color {rgb!r} is not [r,g,b]")
-            writes.update(zip(("red", "green", "blue"), rgb))
+        name = VALUE_SERVICES[service]
+        writes[name] = params.pop(name, None)
+        if service == "set_preset_mode":
+            writes["state"] = 1                    # a preset turns the fan on, as in Home Assistant
     if params:
         raise ValueError(f"{op} on {eid}: unexpected params {sorted(params)}")
     for name in writes:
@@ -353,7 +399,7 @@ def action_writes(layout: Layout, action: dict) -> dict[str, object]:
     return writes
 
 
-def action_mask(layout: Layout, action: dict) -> tuple[int, int]:
+def action_mask(layout: Layout, action: object) -> tuple[int, int]:
     """(M, T): the bits this action writes and what it writes there."""
     m = t = 0
     writes = action_writes(layout, action)
@@ -382,12 +428,16 @@ class Resolution:
         return bool(self.conflicts or self.errors)
 
 
-def resolve(layout: Layout, vector: int, actions: list[dict]) -> Resolution:
+def resolve(layout: Layout, vector: int, actions: object) -> Resolution:
     """Check a command's actions against the state; apply all of them or none.
 
-    The order of actions does not matter: conflicts are found pairwise before anything is written.
+    The order of actions does not matter: conflicts are found pairwise before anything is written,
+    and a no-op is judged against the state before the command.
     """
     res = Resolution(vector, vector)
+    if not isinstance(actions, list):
+        res.errors.append(f"actions {actions!r} is not a list")
+        return res
     masks = []
     for a in actions:
         try:
@@ -411,50 +461,25 @@ def resolve(layout: Layout, vector: int, actions: list[dict]) -> Resolution:
     return res
 
 
-def changed(layout: Layout, old: int, new: int) -> list[str]:
-    """Which device fields differ (XOR, PDF "Değişiklik tespiti"): ["light.kitchen state", ...]."""
+def changed(layout: Layout, old: int, new: int) -> list[tuple[str, str]]:
+    """(entity, field) pairs that differ (XOR, PDF "Değişiklik tespiti")."""
     diff = old ^ new
-    return [f"{eid} {name}" for eid, own in layout.fields.items()
-            for name, f in own.items() if diff & f.mask]
+    return [(eid, name) for eid, own in layout.fields.items() for name, f in own.items() if diff & f.mask]
 
 
 def byte_diff(old: bytes, new: bytes) -> list[tuple[int, int]]:
-    """(offset, new byte) for every byte that changed: what a device sends instead of the whole vector."""
+    """(offset, new byte) for every byte that changed: what a device would send instead of the whole
+    vector (open question 3 of the guide). No runtime caller yet: the demo has no device link."""
     if len(old) != len(new):
         raise ValueError("vectors of different size")
     return [(i, b) for i, (a, b) in enumerate(zip(old, new)) if a != b]
 
 
 def apply_byte_diff(old: bytes, diff: list[tuple[int, int]]) -> bytes:
+    """Rebuild the new vector. Offset 0 (the schema version) and offsets outside the vector are refused."""
     out = bytearray(old)
     for offset, value in diff:
+        if not 1 <= offset < len(out) or not 0 <= value <= 255:
+            raise ValueError(f"bad diff entry ({offset}, {value})")
         out[offset] = value
     return bytes(out)
-
-
-def layout_table(layout: Layout) -> list[str]:
-    """Byte map of the vector, for docs and debugging."""
-    rows = ["offset  size  content", f"{0:>6}  {1:>4}  schema version"]
-    for b in BOARDS:
-        rows.append(f"{layout.board_offset[b]:>6}  {layout.board_bytes:>4}  {b} bitboard "
-                    f"({layout.board_bytes // 4} x uint32 LE)")
-    for eid, (off, size) in layout.slot_offset.items():
-        parts = [f"{n} {f.width}b" for n, f in layout.fields[eid].items() if n != "state"]
-        rows.append(f"{off:>6}  {size:>4}  {eid}: {', '.join(parts)}")
-    rows.append(f"total {layout.size} bytes")
-    return rows
-
-
-if __name__ == "__main__":
-    import yaml
-
-    if len(sys.argv) not in (2, 3):
-        sys.exit("usage: python3 demo/state.py HOME.yaml [SNAPSHOT.yaml]")
-    lay = Layout.from_registry(yaml.safe_load(Path(sys.argv[1]).read_text(encoding="utf-8")))
-    print("\n".join(layout_table(lay)))
-    if len(sys.argv) == 3:
-        vec = lay.from_snapshot(yaml.safe_load(Path(sys.argv[2]).read_text(encoding="utf-8")))
-        print()
-        print(lay.to_bytes(vec).hex(" "))
-        print(lay.summary(vec))
-        print("\n".join(lay.describe(vec)))

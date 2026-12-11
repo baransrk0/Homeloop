@@ -15,7 +15,7 @@ the guide's open questions with their answers. Code: `demo/state.py`, tests: `te
 | Byte 0 = schema version, little-endian | `SCHEMA_VERSION`, `Layout.to_bytes` / `decode` (refuses another version or size) |
 | Group masks, bulk ops, popcount | `Layout.board_mask`, `Layout.board`, `Layout.summary` |
 | Change detection by XOR | `changed()` (fields), `byte_diff` / `apply_byte_diff` (bytes) |
-| Decoder text for the SLM bridge and debugging | `Layout.describe(vector, ids)`, `python3 demo/state.py HOME.yaml [SNAPSHOT.yaml]`, `cli.py --show-state` |
+| Decoder text for the SLM bridge and debugging | `Layout.describe(vector, ids)` (the grammar's own state words), `Layout.report`, `cli.py --show-state` |
 | One source: the registry | layout, masks, text and grammar are all generated from the same YAML |
 
 The resolver from the team decision of 2026-11-27 sits on top. Every action becomes a mask `M` and
@@ -27,10 +27,13 @@ with a bit offset and a width):
   conflict, and the whole command is refused: nothing is written (fail closed).
 - `new = (old & ~M) | T`. Conflicts are found before anything is written, so the order of
   actions does not matter.
-- An action the state cannot hold (a value outside its field, a service the device does not have)
-  refuses the command too. The grammar should never let one through, so the resolver is the last guard.
+- An action the state cannot hold refuses the command too. That covers a value outside its field, a
+  service the domain does not have (an allowlist built from the grammar's services, so `lock.turn_off`
+  or anything on a `binary_sensor` is refused), unexpected params, or a malformed action. The grammar
+  should never let one through. With `--no-grammar` it can, so the resolver is the last guard. The CLI
+  also runs the resolver only on replies the home grammar accepts.
 
-## Our home's layout (83 bytes)
+## Our home's layout (85 bytes)
 
 ```
 offset  size  content
@@ -40,14 +43,16 @@ offset  size  content
     25    12  MOTION bitboard
     37    12  ALARM bitboard
     49    12  LOCKED bitboard
-    61    22  slots: 8 dimmable lights (brightness_pct 7 b), RGB strip (7 + 3 x 8 b),
+    61    24  slots: 8 dimmable lights (brightness_pct 7 b), RGB strip (7 + 3 x 8 b),
               3 climates (hvac_mode + temperature in one byte), 2 blinds (position 7 b),
-              3 media players (playback 2 b), bedroom fan (preset 2 b), home mode (option 3 b)
+              2 cameras (mode 1 b), 3 media players (playback 2 b), bedroom fan (preset 2 b),
+              home mode (option 3 b)
 ```
 
-The full table is printed by `python3 demo/state.py homes/demo-home-extended.yaml`.
-Measured on `homes/demo-home-extended.state.yaml`: 83 bytes, against 1,855 bytes for the same
-states as compact JSON and 1,515 bytes as decoded text (54 lines). Turning on the bedroom light at
+The full table, the hex vector and the decoded text are printed by
+`python3 demo/cli.py --state homes/demo-home-extended.state.yaml --show-state` (no model needed).
+Measured on that snapshot: 85 bytes, against 1,842 bytes for the same states as compact JSON and
+1,502 bytes as decoded text (54 lines). Turning on the bedroom light at
 30 % changes 2 bytes (`[(3, 0x20), (71, 30)]`).
 
 Decisions where the guide leaves a choice:
@@ -64,7 +69,14 @@ Decisions where the guide leaves a choice:
   rain and panic button → ALARM. A new kind with no board fails at startup.
 - **Cover**: `open_cover` also writes position = max and `close_cover` writes position = min, so a
   blind at 30 % is not "already open". `set_cover_position p` sets OPEN = p > min.
-- **Media player**: the ON bit plus playback `on | playing | paused` (HA `idle` is read as `on`).
+- **State words are the grammar's** (`grammar_gen.DOMAIN_STATES`, a test keeps them in step), so the text
+  the model may see says what the prompt teaches. Lights, switches, fans, sirens and binary sensors use
+  `on/off`, locks `locked/unlocked`, covers and valves `open/closed`.
+- **Camera**: the ON bit plus a mode `streaming | recording`. Off reads as `idle`.
+- **Media player**: the ON bit plus playback `on | playing | paused` (HA `idle` is read as `on`). Play and pause
+  turn it on, and turning it off forgets playing or paused.
+- **Light brightness** stays at 100 % while off, so turning a light on without a value reads back at 100 %,
+  the same as a snapshot `on`. A preset turns a fan on, as in Home Assistant.
 - **Numeric sensors** are telemetry and stay out of the vector (guide: "Ölçüm geçmişi vektöre girmez").
   So `numeric_state` triggers are not evaluated from the vector.
 - **Index stability**: device index = registry order. `test_layout_is_pinned` hashes every field's bit
@@ -89,7 +101,9 @@ Decisions where the guide leaves a choice:
    resync, with the version byte checked on every full vector. This is Zigbee's attribute reporting
    model: report on change, plus a maximum interval for a full report
    ([ESP Zigbee SDK, ZCL reporting](https://docs.espressif.com/projects/esp-zigbee-sdk/en/latest/esp32/user-guide/zcl_general_report.html)).
-   A lost diff is repaired by the next full vector.
+   A lost diff is repaired by the next full vector. `apply_byte_diff` refuses offset 0 (the version
+   byte) and offsets outside the vector. Neither function has a runtime caller yet, because the demo
+   has no device link.
 
 ## State and the model
 
@@ -106,7 +120,9 @@ evaluation (a)/(b)):
 - Default: no state in the prompt. `--state SNAPSHOT.yaml` only turns on the resolver after the model.
 - `--state-in-prompt`: the decoded lines are added to the last user message, after the fixed system
   prompt and the examples (the prompt-cache prefix does not change). They cover only the devices the
-  request check left, as the guide's step 2 suggests ("yalnızca ilgili cihazlar").
+  request check left, as the guide's step 2 suggests ("yalnızca ilgili cihazlar"). There is none on
+  reject and out_of_scope turns, because the grammar already fixes the reply there (the performance
+  review measured about 408 tokens saved per such turn on Qwen3-1.7B).
 
 ## Corrections to the guide
 

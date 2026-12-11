@@ -37,7 +37,7 @@ from grammar_gen import generate  # noqa: E402
 from llama_server import Client, Completion, LocalServer, ServerError  # noqa: E402
 from prompt import EXAMPLES, build_messages, compact, display_name  # noqa: E402
 from score import Score, score, summarize  # noqa: E402
-from state import Layout, Resolution, changed, layout_table, resolve  # noqa: E402
+from state import Layout, Resolution, changed, resolve  # noqa: E402
 
 DEFAULT_MODEL = ROOT / "models" / "Qwen3-1.7B-Q4_K_M.gguf"
 DEFAULT_HOME = ROOT / "homes" / "demo-home-extended.yaml"
@@ -53,7 +53,7 @@ class Setup:
     names: dict[str, str]   # entity id -> display name
     checker: Checker | None
     layout: Layout
-    state: int | None       # packed home state (demo/state.py); None without --state
+    state: int | None       # starting home state from --state (demo/state.py); the repl carries it on
 
 
 @dataclass
@@ -104,14 +104,17 @@ def load_setup(args: argparse.Namespace) -> Setup:
             checker = Checker(registry, yaml.safe_load(args.lexicon.read_text(encoding="utf-8")))
         except ValueError as e:
             fail(f"{e}\n  (fix {rel(args.home)} or {rel(args.lexicon)}, or run with --no-check)")
-    layout = Layout.from_registry(registry)
+    try:
+        layout = Layout.from_registry(registry)
+    except ValueError as e:
+        fail(f"{rel(args.home)}: {e}")
     vector = None
     if args.state:
         if not args.state.is_file():
             fail(f"file not found: {args.state}")
         try:
             vector = layout.from_snapshot(yaml.safe_load(args.state.read_text(encoding="utf-8")))
-        except ValueError as e:
+        except (ValueError, yaml.YAMLError) as e:
             fail(f"{rel(args.state)}: {e}")
     return Setup(registry, grammar_text, grammar, names, checker, layout, vector)
 
@@ -148,11 +151,12 @@ def resolve_model(arg: Path | None) -> Path:
 
 
 # ---------------------------------------------------------------- asking the model
-def ask(client: Client, setup: Setup, query: str, args: argparse.Namespace) -> Result:
+def ask(client: Client, setup: Setup, query: str, args: argparse.Namespace, state: int | None = None) -> Result:
     plan = setup.checker.plan(query) if setup.checker else None
     state_text = None
-    if args.state_in_prompt:   # only the devices the check left, when it narrowed (PDF "SLM ile köprü")
-        state_text = setup.layout.describe(setup.state, plan.candidates if plan and plan.candidates else None)
+    # Only the devices the check left (PDF "SLM ile köprü"); none when the grammar already fixes the reply.
+    if args.state_in_prompt and state is not None and not (plan and plan.decision in ("reject", "out_of_scope")):
+        state_text = setup.layout.describe(state, plan.candidates if plan and plan.candidates else None)
     messages = build_messages(setup.registry, query, few_shot=not args.zero_shot, state=state_text)
     grammar = None if args.no_grammar else (plan.grammar if plan else setup.grammar_text)
     completion = client.chat(messages, grammar,
@@ -217,6 +221,7 @@ def repl(client: Client, setup: Setup, args: argparse.Namespace) -> int:
     check = "on" if setup.checker else "off"
     print(f"HomeLoop demo ({mode}, grammar: {grammar}, request check: {check}). "
           "Type a request; q or Ctrl-D quits.")
+    state = setup.state
     while True:
         try:
             query = input("homeloop> ").strip()
@@ -228,7 +233,7 @@ def repl(client: Client, setup: Setup, args: argparse.Namespace) -> int:
         if query in ("q", "quit", "exit"):
             return 0
         try:
-            r = ask(client, setup, query, args)
+            r = ask(client, setup, query, args, state)
         except ServerError as e:
             print(f"  error: {e}")
             continue
@@ -242,11 +247,16 @@ def repl(client: Client, setup: Setup, args: argparse.Namespace) -> int:
             print(f"  check: {r.plan.reason}")
         print(r.text)
         print(f"  {describe(r.output, setup.names)}")
-        if setup.state is not None and r.output and r.output.get("kind") == "command":
-            res = resolve(setup.layout, setup.state, r.output.get("actions") or [])
-            print(f"  state: {state_line(setup, res)}")
-            setup.state = res.new
+        if state is not None and r.grammar_ok and r.output and r.output.get("kind") == "command":
+            state, line = apply_command(setup, state, r.output)
+            print(f"  state: {line}")
         print("  " + " · ".join(stats))
+
+
+def apply_command(setup: Setup, state: int, output: dict) -> tuple[int, str]:
+    """Run a command reply through the resolver: the state after it, and one line saying what happened."""
+    res = resolve(setup.layout, state, output.get("actions"))
+    return res.new, state_line(setup, res)
 
 
 def state_line(setup: Setup, res: Resolution) -> str:
@@ -261,7 +271,7 @@ def state_line(setup: Setup, res: Resolution) -> str:
         parts.append("already as asked: " + ", ".join(a["entity"] for a in res.noops))
     written = changed(setup.layout, res.old, res.new)
     if written:
-        ids = list(dict.fromkeys(w.split()[0] for w in written))
+        ids = list(dict.fromkeys(eid for eid, _ in written))
         parts.append("now " + "; ".join(setup.layout.describe(res.new, ids)))
     return " · ".join(parts) or "no change"
 
@@ -361,10 +371,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     setup = load_setup(args)
     if args.show_state:
-        vector = setup.layout.empty() if setup.state is None else setup.state
-        print("\n".join(layout_table(setup.layout)))
-        print(f"\n{setup.layout.to_bytes(vector).hex(' ')}\n{setup.layout.summary(vector)}")
-        print("\n".join(setup.layout.describe(vector)))
+        print("\n".join(setup.layout.report(setup.layout.empty() if setup.state is None else setup.state)))
         return 0
     if args.show_prompt:
         state_text = setup.layout.describe(setup.state) if args.state_in_prompt else None

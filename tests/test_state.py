@@ -5,6 +5,9 @@ Run: .venv/bin/python -m pytest tests/
 from __future__ import annotations
 
 import hashlib
+import itertools
+import json
+import random
 import struct
 import sys
 from pathlib import Path
@@ -16,7 +19,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "demo")]
 
 import state  # noqa: E402
-from gbnf_testkit import Grammar, matches, parse_gbnf, sample  # noqa: E402
+from gbnf_testkit import parse_gbnf, sample  # noqa: E402
+from grammar_gen import DOMAIN_STATES, domain_of  # noqa: E402
 from state import Field, Layout, action_mask, apply_byte_diff, byte_diff, changed, resolve  # noqa: E402
 
 HOME = yaml.safe_load((ROOT / "homes" / "demo-home-extended.yaml").read_text(encoding="utf-8"))
@@ -77,25 +81,34 @@ def test_pdf_bulk_ops_on_a_board():
     v = vec(SNAPSHOT)
     lights = LAYOUT.board_mask([e["id"] for e in HOME["entities"] if e["id"].startswith("light.")])
     on = LAYOUT.board(v, "ON")
-    assert on & lights                                         # some light is on
-    assert (on & ~lights) & lights == 0                        # "tüm ışıkları kapat": one AND
-    assert bin(on & ~lights).count("1") == 1                   # only the TV is left on
+    assert bin(on & lights).count("1") == 3                    # popcount: three lights on
+    after = on & ~lights                                       # "tüm ışıkları kapat": one AND
+    assert after == 1 << LAYOUT.index["media_player.living_room_tv"]   # only the TV is left on
 
 
 # ---------------------------------------------------------------- layout from the registry
 def test_layout_is_pinned():
     """A change here means stored vectors no longer read the same: bump SCHEMA_VERSION on purpose."""
     every_bit = repr(sorted((eid, name, f) for eid, own in LAYOUT.fields.items() for name, f in own.items()))
-    assert LAYOUT.size == 83
+    assert LAYOUT.size == 85
     assert LAYOUT.board_bytes == 12                            # 73 devices -> 3 uint32 words per board
-    assert hashlib.sha256(every_bit.encode()).hexdigest()[:12] == "432c25d3cff0"
+    assert hashlib.sha256(every_bit.encode()).hexdigest()[:12] == "76ab8654c2a8"
 
 
 def test_every_device_has_one_index_and_board_bits_follow_it():
     for eid, own in LAYOUT.fields.items():
         if "state" in own:
-            bit = own["state"].bit - 8 * LAYOUT.board_offset[LAYOUT._board_name(own["state"])]
+            bit = own["state"].bit - 8 * LAYOUT.board_offset[LAYOUT.boards[eid]]
             assert bit == LAYOUT.index[eid]
+
+
+def test_state_words_are_the_grammars():
+    """describe() and snapshots use the words the prompt teaches (grammar_gen.DOMAIN_STATES)."""
+    for eid in LAYOUT.boards:
+        dom = domain_of(eid)
+        assert set(LAYOUT.bit_words(eid)) <= set(DOMAIN_STATES[dom]) or dom in ("camera", "media_player")
+    assert {"idle", *state.CAMERA_MODES} == set(DOMAIN_STATES["camera"])
+    assert {"off", "idle", *state.PLAYBACK} == set(DOMAIN_STATES["media_player"])
 
 
 def test_no_two_fields_share_a_bit():
@@ -124,21 +137,52 @@ def test_more_than_32_devices_widens_the_board():
 
 # ---------------------------------------------------------------- grammar ranges = bit ranges
 def test_every_command_the_grammar_allows_fits_the_state():
-    """~300 random grammar outputs: each command action must map to fields without error."""
+    """Random grammar outputs: each command action maps to fields without error."""
     grammar = parse_gbnf((ROOT / "grammars" / "demo-home-extended.gbnf").read_text(encoding="utf-8"))
-    import json
-    import random
-
     rng = random.Random(7)
-    seen = 0
-    for _ in range(300):
+    seen = set()
+    for _ in range(2000):
         out = json.loads(sample(grammar, rng=rng))
-        if out["kind"] != "command":
-            continue
-        for a in out["actions"]:
+        for a in out.get("actions", []) if out["kind"] == "command" else []:
             action_mask(LAYOUT, a)
-            seen += 1
-    assert seen > 50
+            seen.add(a["op"])
+    assert len(seen) > 15
+
+
+def every_value_action():
+    """Every entity x value service of the home, at both ends of its range: (action, field, value)."""
+    for e in HOME["entities"]:
+        eid, own = e["id"], LAYOUT.fields[e["id"]]
+        dom = domain_of(eid)
+        if "brightness_pct" in own:
+            for b in (1, 100):
+                yield act("light.turn_on", eid, brightness_pct=b), "brightness_pct", b
+        if "red" in own:
+            yield act("light.turn_on", eid, rgb_color=[1, 2, 3]), "red", 1
+            yield act("light.turn_on", eid, rgb_color=[1, 2, 3]), "green", 2
+            yield act("light.turn_on", eid, rgb_color=[1, 2, 3]), "blue", 3
+        if "temperature" in own:
+            for t in (e["temperature"]["min"], e["temperature"]["max"]):
+                yield act("climate.set_temperature", eid, temperature=t), "temperature", t
+        for name, service, key in (("hvac_mode", "climate.set_hvac_mode", "hvac_mode"),
+                                   ("preset_mode", "fan.set_preset_mode", "preset_mode"),
+                                   ("option", "select.select_option", "option")):
+            if name in own and dom == service.split(".")[0]:
+                for value in own[name].names:
+                    yield act(service, eid, **{key: value}), name, value
+        if "position" in own:
+            for pos in (0, 37, 100):
+                yield act("cover.set_cover_position", eid, position=pos), "position", pos
+
+
+def test_every_value_service_reads_back_what_it_wrote():
+    cases = list(every_value_action())
+    assert len(cases) > 40
+    for start in (vec(), vec(SNAPSHOT)):
+        for action, name, value in cases:
+            r = resolve(LAYOUT, start, [action])
+            assert not r.refused, (action, r.errors)
+            assert LAYOUT.get(r.new, action["entity"], name) == value, action
 
 
 # ---------------------------------------------------------------- snapshot
@@ -172,6 +216,7 @@ def test_describe_only_the_given_devices():
     ({"climate.bedroom": {"hvac_mode": "cool"}}, "not one of"),
     ({"switch.oven": {"state": "on", "brightness_pct": 5}}, "unknown field"),
     ({"sensor.living_room_temperature": 21}, "has no state"),
+    ({"camera.garden": "on"}, "not one of"),
     (["light.kitchen"], "mapping"),
 ])
 def test_bad_snapshot_is_refused(snapshot, message):
@@ -212,8 +257,8 @@ def test_write_formula_and_readback():
     assert LAYOUT.get(r.new, "light.bedroom", "brightness_pct") == 30
     assert LAYOUT.get(r.new, "climate.combi_boiler", "temperature") == 23
     assert LAYOUT.get(r.new, "climate.combi_boiler", "hvac_mode") == "heat"   # untouched
-    assert changed(LAYOUT, v, r.new) == ["light.bedroom state", "light.bedroom brightness_pct",
-                                         "climate.combi_boiler temperature"]
+    assert changed(LAYOUT, v, r.new) == [("light.bedroom", "state"), ("light.bedroom", "brightness_pct"),
+                                         ("climate.combi_boiler", "temperature")]
 
 
 def test_same_value_different_brightness_is_not_a_noop():
@@ -224,15 +269,34 @@ def test_same_value_different_brightness_is_not_a_noop():
 
 def test_conflict_applies_nothing_in_any_order():
     v = vec(SNAPSHOT)
-    a, b = act("light.turn_on", "light.kitchen"), act("light.turn_off", "light.kitchen")
-    for actions in ([a, b], [b, a]):
-        r = resolve(LAYOUT, v, actions + [act("switch.turn_on", "switch.oven")])
+    actions = [act("switch.turn_on", "switch.oven"), act("light.turn_on", "light.kitchen"),
+               act("light.turn_off", "light.kitchen")]
+    for order in itertools.permutations(actions):
+        r = resolve(LAYOUT, v, list(order))
         assert r.refused and len(r.conflicts) == 1 and r.new == v and not r.applied
+
+
+def test_same_light_two_brightness_values_is_a_conflict():
+    r = resolve(LAYOUT, vec(), [act("light.turn_on", "light.kitchen", brightness_pct=30),
+                                act("light.turn_on", "light.kitchen", brightness_pct=70)])
+    assert r.conflicts and r.new == vec()
+
+
+def test_order_does_not_change_the_result():
+    actions = [act("light.turn_on", "light.living_room"), act("switch.turn_on", "switch.oven"),
+               act("climate.set_temperature", "climate.combi_boiler", temperature=21),
+               act("cover.set_cover_position", "cover.bedroom_blind", position=10)]
+    results = set()
+    for order in itertools.permutations(actions):
+        r = resolve(LAYOUT, vec(SNAPSHOT), list(order))
+        results.add((r.new, tuple(sorted(a["entity"] for a in r.noops))))
+    assert len(results) == 1
 
 
 def test_same_target_twice_is_not_a_conflict():
     r = resolve(LAYOUT, vec(), [act("switch.turn_on", "switch.oven")] * 2)
     assert not r.conflicts and LAYOUT.get(r.new, "switch.oven") == 1
+    assert len(r.applied) == 2 and not r.noops                 # a no-op is judged against the old state
 
 
 def test_cover_open_close_and_position():
@@ -244,28 +308,76 @@ def test_cover_open_close_and_position():
     r = resolve(LAYOUT, v, [act("cover.open_cover", "cover.bedroom_blind"),
                             act("cover.set_cover_position", "cover.bedroom_blind", position=30)])
     assert r.conflicts
+    r = resolve(LAYOUT, v, [act("cover.set_cover_position", "cover.bedroom_blind", position=0)])
+    assert LAYOUT.describe(r.new, ["cover.bedroom_blind"]) == ["cover.bedroom_blind closed"]
+    r = resolve(LAYOUT, vec(), [act("cover.set_cover_position", "cover.bedroom_blind", position=1)])
+    assert LAYOUT.describe(r.new, ["cover.bedroom_blind"]) == ["cover.bedroom_blind open position=1"]
 
 
 def test_media_player_states():
     v = vec(SNAPSHOT)                                          # TV playing
-    assert resolve(LAYOUT, v, [act("media_player.turn_on", "media_player.living_room_tv")]).noops
-    assert resolve(LAYOUT, v, [act("media_player.media_play", "media_player.living_room_tv")]).noops
-    r = resolve(LAYOUT, v, [act("media_player.media_pause", "media_player.living_room_tv")])
-    assert LAYOUT.describe(r.new, ["media_player.living_room_tv"]) == ["media_player.living_room_tv paused"]
-    r = resolve(LAYOUT, v, [act("media_player.turn_off", "media_player.living_room_tv")])
-    assert LAYOUT.describe(r.new, ["media_player.living_room_tv"]) == ["media_player.living_room_tv off"]
+    tv = "media_player.living_room_tv"
+    assert resolve(LAYOUT, v, [act("media_player.turn_on", tv)]).noops
+    assert resolve(LAYOUT, v, [act("media_player.media_play", tv)]).noops
+    r = resolve(LAYOUT, v, [act("media_player.media_pause", tv)])
+    assert LAYOUT.describe(r.new, [tv]) == [f"{tv} paused"]
+    r = resolve(LAYOUT, v, [act("media_player.turn_off", tv)])
+    assert LAYOUT.describe(r.new, [tv]) == [f"{tv} off"]
+    r = resolve(LAYOUT, r.new, [act("media_player.turn_on", tv)])
+    assert LAYOUT.describe(r.new, [tv]) == [f"{tv} on"]          # off forgot "playing"
+    r = resolve(LAYOUT, vec(), [act("media_player.media_play", tv)])
+    assert LAYOUT.describe(r.new, [tv]) == [f"{tv} playing"]     # play turns an off TV on
+
+
+def test_preset_turns_the_fan_on():
+    r = resolve(LAYOUT, vec(), [act("fan.set_preset_mode", "fan.bedroom", preset_mode="high")])
+    assert LAYOUT.describe(r.new, ["fan.bedroom"]) == ["fan.bedroom on preset_mode=high"]
+
+
+def test_light_on_without_a_value_reads_full_brightness():
+    r = resolve(LAYOUT, vec(), [act("light.turn_on", "light.kitchen")])
+    assert LAYOUT.describe(r.new, ["light.kitchen"]) == ["light.kitchen on brightness_pct=100"]
+    assert r.new == vec({"light.kitchen": "on"})               # same as a snapshot "on"
+
+
+def test_camera_uses_the_grammars_words():
+    v = vec({"camera.garden": "recording"})
+    assert LAYOUT.describe(v, ["camera.garden", "camera.entrance"]) == [
+        "camera.entrance idle", "camera.garden recording"]
+    r = resolve(LAYOUT, v, [act("camera.turn_off", "camera.garden")])
+    assert LAYOUT.describe(r.new, ["camera.garden"]) == ["camera.garden idle"]
 
 
 @pytest.mark.parametrize("action, message", [
     (act("climate.set_temperature", "climate.living_room", temperature=40), "outside 16-30"),
     (act("light.turn_on", "light.kitchen_warning", brightness_pct=50), "no brightness_pct"),
-    (act("fan.set_preset_mode", "fan.bathroom", preset_mode="high"), "cannot be applied"),
-    (act("light.turn_on", "switch.oven"), "does not apply"),
+    (act("fan.set_preset_mode", "fan.bathroom", preset_mode="high"), "no preset_mode"),
+    (act("light.turn_on", "switch.oven"), "is not a service of"),
     (act("switch.turn_on", "switch.garage"), "not in this home"),
+    # services the domain does not have (security review: lock.turn_off unlocked the door)
+    (act("lock.turn_off", "lock.front_door"), "is not a service of"),
+    (act("switch.lock", "switch.oven"), "is not a service of"),
+    (act("binary_sensor.turn_on", "binary_sensor.kitchen_gas"), "is not a service of"),
+    (act("binary_sensor.open_cover", "binary_sensor.refrigerator_door"), "is not a service of"),
+    (act("climate.turn_on", "climate.bedroom"), "is not a service of"),
+    (act("climate.set_temperature", "climate.combi_boiler", temperature=22, hvac_mode="heat"), "unexpected params"),
+    (act("light.turn_on", "light.living_room_strip", rgb_color=[1, 2]), "is not [r,g,b]"),
+    # shapes only --no-grammar can produce
+    ({"op": "light.turn_on"}, "string entity"),
+    ({"entity": "light.kitchen"}, "string op"),
+    ({"op": 5, "entity": "light.kitchen"}, "string op"),
+    ({"op": "light.turn_on", "entity": ["light.kitchen"]}, "string entity"),
+    ({"op": "light.turn_on", "entity": "light.kitchen", "params": [1]}, "params object"),
+    ("light.kitchen", "is not an object"),
+    (None, "is not an object"),
 ])
 def test_actions_the_state_cannot_hold_are_refused(action, message):
     r = resolve(LAYOUT, vec(), [action, act("switch.turn_on", "switch.oven")])
-    assert r.refused and r.new == vec() and message in r.errors[0]
+    assert r.refused and r.new == vec() and not r.applied and message in r.errors[0]
+
+
+def test_actions_not_a_list_are_refused():
+    assert resolve(LAYOUT, vec(), None).refused
 
 
 # ---------------------------------------------------------------- change transport (open question 3)
@@ -276,6 +388,9 @@ def test_byte_diff_rebuilds_the_new_vector():
     diff = byte_diff(old, new)
     assert [off for off, _ in diff] == [3, 71]                 # ON board: device 17 is in byte 1 + 2; bedroom slot
     assert apply_byte_diff(old, diff) == new
+    for bad in ([(0, 2)], [(-1, 0)], [(LAYOUT.size, 0)], [(3, 256)]):
+        with pytest.raises(ValueError):
+            apply_byte_diff(old, bad)
 
 
 # ---------------------------------------------------------------- prompt and CLI wiring
@@ -308,3 +423,57 @@ def test_cli_state_flags():
         cli.parse_args(["--batch", "demo/cases.jsonl", "--state", "x.yaml"])
     with pytest.raises(SystemExit):
         cli.parse_args(["--state-in-prompt"])
+
+
+class FakeClient:
+    """Records the messages and returns a fixed reply (no llama-server)."""
+
+    def __init__(self, reply: str) -> None:
+        self.reply, self.messages = reply, None
+
+    def chat(self, messages, grammar, **_):
+        import llama_server
+
+        self.messages = messages
+        return llama_server.Completion(self.reply, "stop", 0.0, 1, 0, 1)
+
+
+def cli_setup(state_in_prompt: bool):
+    import cli
+    from check import Checker
+
+    lexicon = yaml.safe_load((ROOT / "homes" / "lexicon.yaml").read_text(encoding="utf-8"))
+    grammar_text = (ROOT / "grammars" / "demo-home-extended.gbnf").read_text(encoding="utf-8")
+    setup = cli.Setup(HOME, grammar_text, parse_gbnf(grammar_text), {}, Checker(HOME, lexicon),
+                      LAYOUT, vec(SNAPSHOT))
+    args = cli.parse_args(["--state", "x.yaml"] + (["--state-in-prompt"] if state_in_prompt else []))
+    return cli, setup, args
+
+
+def test_ask_sends_only_the_checked_devices_state():
+    cli, setup, args = cli_setup(state_in_prompt=True)
+    client = FakeClient('{"kind":"command","actions":[{"op":"light.turn_off","entity":"light.kitchen"}]}')
+    cli.ask(client, setup, "mutfak ışığını kapat", args, setup.state)
+    last = client.messages[-1]["content"]
+    assert last.startswith("Current state:\n") and "light.kitchen off" in last
+    assert "lock.front_door" not in last                       # not the whole home
+    cli.ask(client, setup, "bana bir fıkra anlat", args, setup.state)
+    assert client.messages[-1]["content"] == "bana bir fıkra anlat"   # grammar fixes the reply: no state
+
+
+def test_ask_without_state_in_prompt_sends_no_state():
+    cli, setup, args = cli_setup(state_in_prompt=False)
+    client = FakeClient('{"kind":"reject","reason":"out_of_scope"}')
+    cli.ask(client, setup, "mutfak ışığını kapat", args, setup.state)
+    assert client.messages[-1]["content"] == "mutfak ışığını kapat"
+
+
+def test_apply_command_carries_state_to_the_next_turn():
+    cli, setup, _ = cli_setup(state_in_prompt=False)
+    reply = {"kind": "command", "actions": [act("light.turn_on", "light.bedroom", brightness_pct=30)]}
+    state1, line1 = cli.apply_command(setup, setup.state, reply)
+    state2, line2 = cli.apply_command(setup, state1, reply)
+    assert line1 == "now light.bedroom on brightness_pct=30"
+    assert line2 == "already as asked: light.bedroom" and state2 == state1
+    _, line = cli.apply_command(setup, setup.state, {"kind": "command", "actions": [{"op": "light.turn_on"}]})
+    assert line.startswith("refused, nothing applied")

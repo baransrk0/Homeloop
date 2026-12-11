@@ -49,12 +49,11 @@ Grammar tek başına sadece biçimi garanti eder: evdeki her cihaz her istek iç
 
 ### Ev durumu (state)
 
-Evin anlık durumu, bit-packing rehberindeki gibi tek bir byte vektöründe tutulur (`demo/state.py`, ayrıntılar `docs/state-bitpacking.md`): byte 0 şema sürümü, sonra ON / OPEN / MOTION / ALARM / LOCKED bitboard'ları (cihaz başına bir bit), sonra parlaklık, sıcaklık, konum gibi değerlerin slot'ları. Genişletilmiş ev 83 byte tutar (aynı durum JSON olarak 1.855 byte). Düzen de grammar gibi cihaz kaydından üretilir.
+Evin anlık durumu, bit-packing rehberindeki gibi tek bir byte vektöründe tutulur (`demo/state.py`, ayrıntılar `docs/state-bitpacking.md`): byte 0 şema sürümü, sonra ON / OPEN / MOTION / ALARM / LOCKED bitboard'ları (cihaz başına bir bit), sonra parlaklık, sıcaklık, konum gibi değerlerin slot'ları. Genişletilmiş ev 85 byte tutar (aynı durum JSON olarak 1.842 byte). Düzen de grammar gibi cihaz kaydından üretilir.
 
 ```bash
 ./start.sh --state homes/demo-home-extended.state.yaml     # komutları duruma karşı kontrol et
 ./start.sh --state homes/demo-home-extended.state.yaml --show-state   # byte düzeni, hex, okunur metin
-python3 demo/state.py homes/demo-home-extended.yaml        # sadece byte düzeni
 ```
 
 `--state` ile model çıktısından sonra bir çözücü çalışır: zaten istenen durumdaki cihazın komutu atlanır, aynı alana farklı değer yazan iki komut varsa hiçbiri uygulanmaz, geri kalan yazılır ve yeni durum okunur. Model durumu varsayılan olarak görmez; `--state-in-prompt` isteğin ilgili cihazlarının durumunu prompt'a ekler (karşılaştırma için). `--batch` durumsuz kalır.
