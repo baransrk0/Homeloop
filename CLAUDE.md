@@ -37,7 +37,7 @@ The demo adds a **request check** before step 1 (`demo/check.py`): it narrows th
 | `demo/check.py` | Request check: narrows the grammar per request from device/room/action words (pure logic) |
 | `homes/lexicon.yaml` | Words for the check: rooms, device kinds (with `is:` parents), verbs, unknown devices/rooms. TR + EN |
 | `demo/cases.jsonl` | Batch test cases: `{"query": ..., "expected": {...}}`, one per line (35) |
-| `demo/state_cases.jsonl` | Stateful cases: `{"query", "state": {snapshot}, "expected"}`. 12 queries, each with two states that need different commands (toggles, "açık olan ... kapat") |
+| `demo/state_cases.jsonl` | Stateful cases: `{"query", "state": {snapshot}, "expected"}`. 16 queries, each with two states that need different commands (toggles, "açık olan ... kapat", "bütün ışıkları kapat") |
 | `tests/test_check.py` | Golden table for the check + "every case's expected answer is still allowed" (pytest, no model) |
 
 Model weights (`*.gguf`, `models/`) and `.venv/` are gitignored. `start.sh` downloads
@@ -152,6 +152,12 @@ v2 additions over v1 (pipeline code must handle them): the new domains above, li
   that gate Qwen3-1.7B wrote toggle for plain "aç" (cases.jsonl 34 → 28). Toggle is named once in the prompt
   rules, not on every device line (that cost cases.jsonl one more case). `homes/demo-home.yaml` has no
   features, so the v1 regression diff still holds.
+- **Group (2026-12-16)**: registry `features: [group]` adds `{"op":..., "entity":"all", "only":<state>?}` for the
+  on/off-style services (`grammar_gen.GROUP_SERVICES`; `only` = the board bit's words, `ONLY_WORDS`). The resolver
+  expands it (`state.expand_groups`) to the request check's candidates of that domain, filtered by `only`, so a group
+  is bound to the kind and room the request names ("prizler" never reaches main power) and may exceed 4 actions.
+  Without the check's candidates (`--no-check`) a group is refused. The check offers it only for "tüm/bütün/hepsi"
+  or "... olan/... kalan" (`check.names_group`); a plain plural keeps listing devices, so cases.jsonl is unchanged.
 - Per-turn (state-aware) grammar is for hard invalidity only: drop unavailable devices, optionally narrow to the
   mentioned room's entities, always keep `clarify` and `reject`. Do **not** block idempotent actions (turn_on on an
   already-on light): forcing the model away from its intent can push it to the wrong device. Policy (e.g. no unlock
@@ -186,6 +192,9 @@ v2 additions over v1 (pipeline code must handle them): the new domains above, li
   state 7/24 → 15/24, pairs right in both states 1/12 → 6/12; cases.jsonl exact 34/35 → 33/35 (the extra miss:
   a spurious trigger on the sunset automation). `exact` stays low on state_cases: the expected outputs are the
   plain ops, `state` is the metric. The gate words and prompt were written with these cases in view.
+- Group results (2026-12-16, same setup, state_cases grown to 16 queries / 32 cases): state 16/32 → 24/32, pairs
+  6/16 → 11/16 (filter queries 1/7 → 6/7); cases.jsonl 33/35 both. Left: "Açık olan ışıkları yüzde 50 yap" comes
+  without "only", so it turns the off lights on too.
 - Results (2026-12-04, 35 cases, few-shot, exact with check / without): Qwen3-1.7B 33/24 (default),
   Qwen2.5-1.5B 31/21, Qwen3.5-2B 30/28. Without check on the first 31 cases: Llama-3.2-1B 10, Gemma-3-1B 3,
   LFM2-1.2B 3, Qwen2.5-0.5B 3, Kumru-2B 2 (setup verified; it rejects almost everything with this English prompt).

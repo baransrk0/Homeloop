@@ -8,7 +8,8 @@ climate (like demo-home.yaml) the output matches generator v1 rule for rule.
 v2 adds: fan, cover, valve, siren, camera, media_player, select (actions);
 binary_sensor (state triggers/conditions); sensor (numeric_state
 triggers/conditions); per-entity climate ranges; light colour modes.
-Optional "features:" in the registry: toggle (services whose direction the state decides).
+Optional "features:" in the registry: toggle (services whose direction the state decides) and
+group ("entity":"all", optionally "only" devices in one state).
 
 Usage (Python 3.10+, needs PyYAML):
     python3 tools/grammar_gen.py homes/demo-home-extended.yaml > grammars/demo-home-extended.gbnf
@@ -47,13 +48,20 @@ SIMPLE_SERVICES = {
 }
 
 # Optional parts of the grammar a registry turns on with a top-level "features:" list.
-FEATURES = ("toggle",)
+FEATURES = ("toggle", "group")
 # "toggle" (2026-12-16): services that leave the direction to the device's state ("tersine çevir",
 # "açıksa kapat, kapalıysa aç"). The model does not see the state; the resolver (demo/state.py) reads
 # it and picks turn_on/turn_off, open/close, play/pause. Home Assistant has these services too. No lock
 # toggle (unsafe, and Home Assistant has none); climate only with exactly two modes, one of them "off".
 TOGGLE_SERVICES = {"light": ["toggle"], "switch": ["toggle"], "climate": ["toggle"], "fan": ["toggle"],
                    "cover": ["toggle"], "media_player": ["toggle", "media_play_pause"]}
+# "group" (2026-12-16): "entity":"all" for "tüm/bütün X", "açık olan X": every device the request check found
+# for the request, or with "only" just those in one state. The resolver expands it (demo/state.py
+# expand_groups), so a group may reach more devices than the action limit. The model does not see the state.
+GROUP_SERVICES = {"light": ["turn_on", "turn_off"], **{d: SIMPLE_SERVICES[d] for d in
+                  ("switch", "lock", "fan", "cover", "valve", "siren", "camera", "media_player")}}
+# "only" words: the domain's board bit as 1 / 0 (demo/state.py BIT_WORDS; a test keeps them in step).
+ONLY_WORDS = {"lock": ["locked", "unlocked"], "cover": ["open", "closed"], "valve": ["open", "closed"]}
 
 # Values an entity of each domain can report (Home Assistant states).
 DOMAIN_STATES = {
@@ -277,6 +285,22 @@ def generate(registry: dict, durations: bool = True) -> str:
                     rule(name, op_prefix(f"{dom}.{svc}", entity_rule(dom)) + " " + lit("}"))
                 else:
                     rule(name, alts(op_fixed(f"{dom}.{svc}", e["id"]) + " " + lit("}") for e in ents))
+                actions.append(name)
+
+    # ---- group (registry feature): "entity":"all", the resolver picks the devices
+    if "group" in features(registry):
+        for dom, services in GROUP_SERVICES.items():
+            if not by_domain[dom]:
+                continue
+            only = f"{rname(dom)}-only"
+            rule(only, alts(jstr(w) for w in ONLY_WORDS.get(dom, ["on", "off"])))
+            for svc in services:
+                name = f"{rname(dom)}-{rname(svc)}-all"
+                body = lit('{"op":"' + f"{dom}.{svc}" + '","entity":"all"') + " ( " + lit(',"only":') + f" {only} )?"
+                pct = "light-turn-on-brightness-pct"
+                if (dom, svc) == ("light", "turn_on") and any(r.startswith(pct + " ::=") for r in out):
+                    body += " ( " + lit(',"params":{"brightness_pct":') + f" {pct} " + lit("}") + " )?"
+                rule(name, body + " " + lit("}"))
                 actions.append(name)
 
     # ---- command

@@ -29,7 +29,8 @@
 home: demo-home-extended
 # toggle: light/switch/fan/cover/media_player toggle, media_play_pause, and climate.toggle for
 # two-mode climates; the resolver picks the direction from the state (tools/grammar_gen.py FEATURES).
-features: [toggle]
+# group: "entity":"all" (+ "only": a state) for "tüm/bütün X", "açık olan X"; the resolver picks the devices.
+features: [toggle, group]
 entities:
 
   # == Living room (salon) ====================================================

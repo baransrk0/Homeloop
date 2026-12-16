@@ -261,14 +261,16 @@ def repl(client: Client, setup: Setup, args: argparse.Namespace) -> int:
         print(r.text)
         print(f"  {describe(r.output, setup.names)}")
         if state is not None and r.grammar_ok and r.output and r.output.get("kind") == "command":
-            state, line = apply_command(setup, state, r.output)
+            state, line = apply_command(setup, state, r.output, r.plan.candidates if r.plan else None)
             print(f"  state: {line}")
         print("  " + " · ".join(stats))
 
 
-def apply_command(setup: Setup, state: int, output: dict) -> tuple[int, str]:
-    """Run a command reply through the resolver: the state after it, and one line saying what happened."""
-    res = resolve(setup.layout, state, output.get("actions"))
+def apply_command(setup: Setup, state: int, output: dict,
+                  group: list[str] | None = None) -> tuple[int, str]:
+    """Run a command reply through the resolver: the state after it, and one line saying what happened.
+    `group`: the request check's devices, for "entity":"all" actions."""
+    res = resolve(setup.layout, state, output.get("actions"), group)
     return res.new, state_line(setup, res)
 
 
@@ -289,11 +291,12 @@ def state_line(setup: Setup, res: Resolution) -> str:
     return " · ".join(parts) or "no change"
 
 
-def state_score(layout: Layout, start: int, expected: dict, got: dict | None) -> bool:
+def state_score(layout: Layout, start: int, expected: dict, got: dict | None,
+                group: list[str] | None = None) -> bool:
     """The reply leaves the home as the expected command does. Counts a different but equivalent
     command (turn_on with brightness 100 on a light already at 100 %) and a skipped no-op as right."""
     want = end_state(layout, start, expected)
-    return want is not None and end_state(layout, start, got) == want
+    return want is not None and end_state(layout, start, got, group) == want
 
 
 def case_devices(case: dict, got: dict | None) -> list[str]:
@@ -314,7 +317,8 @@ def batch(client: Client, setup: Setup, cases: list[dict], args: argparse.Namesp
         r = ask(client, setup, case["query"], args, start)
         s = score(case["expected"], r.output)
         if start is not None and case["expected"]["kind"] == "command":
-            s.state = state_score(setup.layout, start, case["expected"], r.output)
+            s.state = state_score(setup.layout, start, case["expected"], r.output,
+                                  r.plan.candidates if r.plan else None)
         scores.append(s)
         mark = "OK  " if s.exact else "FAIL"
         print(f"{i:>{width}} {mark} {case['query']}  ({r.completion.seconds:.2f} s)")

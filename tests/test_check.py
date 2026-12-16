@@ -131,3 +131,16 @@ def test_toggle_is_offered_only_when_the_request_leaves_the_direction_open(query
     plan = CHECKER.plan(query)
     assert plan.decision == "narrowed"
     assert ('.toggle' in plan.grammar) is toggle
+
+
+@pytest.mark.parametrize("query, group", [
+    ("Tüm ışıkları kapat", True),
+    ("Açık olan prizleri kapat", True),
+    ("Kapalı kalan panjurları aç", True),
+    ("Salondaki ışıkları kapat", False),          # plain plural: the model lists the devices
+    ("Mutfak ışığını aç", False),
+])
+def test_group_is_offered_only_for_all_or_a_state_pick(query, group):
+    from check import names_group
+    assert names_group(query) is group
+    assert ('\\"entity\\":\\"all\\"' in CHECKER.plan(query).grammar) is group

@@ -70,6 +70,14 @@ TOGGLE_RULES = """\
   Such a two-branch "-sa/-se" request is a command, not an automation condition.
 """
 
+# Added to RULES for a registry with "features: [group]".
+GROUP_RULES = """\
+- Groups: for "tüm", "bütün", "hepsi" or devices picked by their state ("... olan", "... kalan"), write one
+  action with "entity":"all" instead of listing devices: every device of the kind (and room) the request names.
+  Add "only" when the request picks them by state: "on"/"off", "open"/"closed" for covers and valves,
+  "locked"/"unlocked" for locks. You do not know the state; the home picks the devices.
+"""
+
 # Teach the output shapes. Keep these off the devices and phrasings in demo/cases.jsonl,
 # or the batch score measures copying instead of discrimination.
 EXAMPLES: list[tuple[str, dict]] = [
@@ -120,9 +128,17 @@ TOGGLE_EXAMPLES: list[tuple[str, dict]] = [
 ]
 
 
+GROUP_EXAMPLES: list[tuple[str, dict]] = [
+    ("Açık olan pencereleri kapat",
+     {"kind": "command", "actions": [{"op": "cover.close_cover", "entity": "all", "only": "open"}]}),
+]
+
+
 def examples(registry: dict) -> list[tuple[str, dict]]:
-    """The few-shot examples for this home: the toggle ones only where the grammar has toggle."""
-    return EXAMPLES + (TOGGLE_EXAMPLES if "toggle" in features(registry) else [])
+    """The few-shot examples for this home: the toggle and group ones only where the grammar has them."""
+    feats = features(registry)
+    return (EXAMPLES + (TOGGLE_EXAMPLES if "toggle" in feats else [])
+            + (GROUP_EXAMPLES if "group" in feats else []))
 
 
 def compact(obj: object) -> str:
@@ -170,7 +186,7 @@ def capabilities(entity: dict) -> str:
 
 
 def system_prompt(registry: dict) -> str:
-    toggle = "toggle" in features(registry)
+    feats = features(registry)
 
     def line(e: dict) -> str:
         return f'- {e["id"]} "{display_name(e)}": {capabilities(e)}'
@@ -178,7 +194,8 @@ def system_prompt(registry: dict) -> str:
     entities = registry["entities"]
     devices = [line(e) for e in entities if domain_of(e["id"]) not in READ_ONLY]
     sensors = [line(e) for e in entities if domain_of(e["id"]) in READ_ONLY]
-    return (RULES + (TOGGLE_RULES if toggle else "") + state_values(entities)
+    return (RULES + (TOGGLE_RULES if "toggle" in feats else "") + (GROUP_RULES if "group" in feats else "")
+            + state_values(entities)
             + "\nDevices you can control (id \"Turkish name\": services):\n" + "\n".join(devices)
             + "\n\nSensors (read-only, only for automation triggers and conditions):\n" + "\n".join(sensors) + "\n")
 

@@ -454,15 +454,51 @@ class Resolution:
         return bool(self.conflicts or self.errors)
 
 
-def resolve(layout: Layout, vector: int, actions: object) -> Resolution:
+def expand_groups(layout: Layout, vector: int, actions: list, group: list[str] | None) -> list:
+    """"entity":"all" -> one action per device: the request check's devices (`group`) in the op's domain,
+    and with "only" just those whose board bit reads that word now. Other actions pass unchanged.
+    Raises ValueError for a group without the check's devices (--no-check) or an "only" the domain lacks."""
+    out = []
+    for a in actions:
+        if not (isinstance(a, dict) and a.get("entity") == "all"):
+            out.append(a)
+            continue
+        if group is None:
+            raise ValueError(f"{a.get('op')} on all: a group needs the request check's devices")
+        dom = str(a.get("op", "")).split(".", 1)[0]
+        only, params = a.get("only"), a.get("params") or {}
+        for eid in group:
+            if domain_of(eid) != dom or "state" not in layout.fields.get(eid, {}):
+                continue
+            if only is not None:
+                words = layout.bit_words(eid)
+                if only not in words:
+                    raise ValueError(f"{a.get('op')} on all: only {only!r} is not one of {list(words)}")
+                if layout.get(vector, eid) != (1 if only == words[0] else 0):
+                    continue
+            one = {"op": a["op"], "entity": eid}
+            kept = {k: v for k, v in params.items() if k in layout.fields[eid]}   # no brightness on an on/off light
+            if kept:
+                one["params"] = kept
+            out.append(one)
+    return out
+
+
+def resolve(layout: Layout, vector: int, actions: object, group: list[str] | None = None) -> Resolution:
     """Check a command's actions against the state; apply all of them or none.
 
     The order of actions does not matter: conflicts are found pairwise before anything is written,
-    and a no-op is judged against the state before the command.
+    and a no-op is judged against the state before the command. `group`: the request check's devices,
+    for "entity":"all" actions.
     """
     res = Resolution(vector, vector)
     if not isinstance(actions, list):
         res.errors.append(f"actions {actions!r} is not a list")
+        return res
+    try:
+        actions = expand_groups(layout, vector, actions, group)
+    except ValueError as e:
+        res.errors.append(str(e))
         return res
     masks = []
     for a in actions:
@@ -487,7 +523,7 @@ def resolve(layout: Layout, vector: int, actions: object) -> Resolution:
     return res
 
 
-def end_state(layout: Layout, vector: int, output: object) -> int | None:
+def end_state(layout: Layout, vector: int, output: object, group: list[str] | None = None) -> int | None:
     """The state a reply leaves the home in, for scoring (cli.py --batch).
 
     A command goes through the resolver; automation, clarify and reject change nothing now.
@@ -497,7 +533,7 @@ def end_state(layout: Layout, vector: int, output: object) -> int | None:
         return None
     if output.get("kind") != "command":
         return vector
-    res = resolve(layout, vector, output.get("actions"))
+    res = resolve(layout, vector, output.get("actions"), group)
     return None if res.refused else res.new
 
 

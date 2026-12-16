@@ -11,8 +11,9 @@ action words in the request (homes/lexicon.yaml) and builds a grammar for this r
 - one device word that fits exactly two devices, no room      -> only clarify between them
 - otherwise                                                  -> only the devices that fit; sensors
   stay (automation triggers), clarify and reject stay; a trigger may hold "for" a time only when
-  the request names a duration ("5 dakika"), and toggle (registry feature) only when it leaves the
-  direction to the state
+  the request names a duration ("5 dakika"), toggle (registry feature) only when it leaves the
+  direction to the state, and a group ("entity":"all", registry feature) only for "tüm/bütün X" or
+  "açık olan / kapalı kalan X"; the group is this plan's candidates
 
 Pure logic, no I/O beyond reading the lexicon. The model still writes the output; when only one
 output is left, the grammar forces it. The decision rules here are policy: change them here, not
@@ -38,6 +39,9 @@ _DURATION_UNITS = ("dakika", "saniye", "minute", "second", "hour")
 # "Sulama pompasını aç" when it was (2026-12-16), which turns an already running pump off.
 _TOGGLE_WORDS = ("tersi", "degistir", "toggle")
 _CONDITIONAL = re.compile(r"\w{2,}(?:sa|se)")
+# A group reaches every candidate: only when the request says so ("tüm", "bütün", "hepsi") or picks
+# devices by their state ("açık olan", "kapalı kalan"). A plain "ışıkları kapat" keeps listing devices.
+_GROUP_WORDS = ("olan", "kalan")
 _COUNT_WORDS = ("bir", "iki", "uc", "dort", "bes", "alti", "yedi", "sekiz", "dokuz", "on", "yarim", "birkac")
 
 
@@ -233,13 +237,12 @@ class Checker:
         shown = ", ".join(ids[:4]) + (f", … ({len(ids)} in all)" if len(ids) > 4 else "")
         found = " · ".join(f"{m.text}→{m.word.target}" for m in mentions)
         hold = names_duration(query)
-        toggle = names_toggle(query)
-        if not toggle:
-            narrowed["features"] = [f for f in self.registry.get("features") or [] if f != "toggle"]
+        feats = self.registry.get("features") or []
+        offered = [f for f in feats if {"toggle": names_toggle, "group": names_group}.get(f, lambda q: True)(query)]
+        narrowed["features"] = offered
         return Plan(generate(narrowed, durations=hold), "narrowed",
                     f"{found} ⇒ only {shown}" + ("" if hold else " (no duration)")
-                    + (" (toggle)" if toggle and "toggle" in (self.registry.get("features") or []) else ""),
-                    ids, mentions)
+                    + "".join(f" ({f})" for f in offered), ids, mentions)
 
     def _is_sensor_word(self, m: Mention) -> bool:
         return m.category == "kind" and any(
@@ -313,3 +316,9 @@ def names_toggle(query: str) -> bool:
     if any(t.startswith(_TOGGLE_WORDS) for t in tokens):
         return True
     return sum(bool(_CONDITIONAL.fullmatch(t)) for t in tokens) >= 2
+
+
+def names_group(query: str) -> bool:
+    """True for "tüm ışıkları", "açık olan prizleri", "kapalı kalan panjurları"; false for "ışıkları kapat"."""
+    tokens = [fold(t) for t in tokenize(query)]
+    return any(t.startswith(_QUANTIFIERS + _GROUP_WORDS) for t in tokens)

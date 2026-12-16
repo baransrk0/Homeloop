@@ -143,7 +143,9 @@ def test_every_command_the_grammar_allows_fits_the_state():
     seen = set()
     for _ in range(2000):
         out = json.loads(sample(grammar, rng=rng))
-        for a in out.get("actions", []) if out["kind"] == "command" else []:
+        actions = out.get("actions", []) if out["kind"] == "command" else []
+        everything = [e["id"] for e in HOME["entities"]]
+        for a in state.expand_groups(LAYOUT, LAYOUT.empty(), actions, everything):
             action_mask(LAYOUT, LAYOUT.empty(), a)
             seen.add(a["op"])
     assert len(seen) > 15
@@ -506,10 +508,10 @@ def test_state_cases_come_in_pairs_a_stateless_reply_cannot_both_pass():
         assert not cli_state_score(b, a["expected"]) and not cli_state_score(a, b["expected"])
 
 
-def cli_state_score(case: dict, reply: dict | None) -> bool:
+def cli_state_score(case: dict, reply: dict | None, group: list[str] | None = None) -> bool:
     import cli
 
-    return cli.state_score(LAYOUT, case["state"], case["expected"], reply)
+    return cli.state_score(LAYOUT, case["state"], case["expected"], reply, group)
 
 
 def test_state_cases_pass_the_request_check():
@@ -626,11 +628,11 @@ def test_toggle_is_in_the_grammar_only_with_the_feature():
 def test_toggle_examples_and_prompt_follow_the_feature():
     from gbnf_testkit import matches
     from grammar_gen import generate
-    from prompt import TOGGLE_EXAMPLES, compact, examples, system_prompt
+    from prompt import EXAMPLES, compact, examples, system_prompt
     grammar = parse_gbnf(generate(HOME))
     assert all(matches(grammar, compact(out)) for _, out in examples(HOME))
     plain = {k: v for k, v in HOME.items() if k != "features"}
-    assert examples(plain) == examples(HOME)[:-len(TOGGLE_EXAMPLES)]
+    assert examples(plain) == EXAMPLES
     assert "toggle" in system_prompt(HOME) and "toggle" not in system_prompt(plain)
 
 
@@ -656,3 +658,78 @@ def test_the_request_check_keeps_the_toggle(query):
     for case in cases:
         start = LAYOUT.from_snapshot(case["state"])
         assert resolve(LAYOUT, start, reply["actions"]).new == resolve(LAYOUT, start, case["expected"]["actions"]).new
+
+
+# ---------------------------------------------------------------- group (registry "features: [group]")
+LIGHTS = [e["id"] for e in HOME["entities"] if domain_of(e["id"]) == "light"]
+
+
+def test_group_expands_to_the_devices_in_that_state():
+    v = vec({"light.kitchen": "on", "light.garden": "on", "light.toilet": "on", "light.bedroom": "on",
+             "light.balcony": "on"})
+    res = resolve(LAYOUT, v, [{"op": "light.turn_off", "entity": "all", "only": "on"}], LIGHTS)
+    assert sorted(a["entity"] for a in res.applied) == ["light.balcony", "light.bedroom", "light.garden",
+                                                       "light.kitchen", "light.toilet"]   # more than 4 actions
+    assert LAYOUT.board(res.new, "ON") == 0
+
+
+def test_group_keeps_a_value_only_where_the_device_has_it():
+    v = vec({"light.kitchen": "on", "light.garden": "on"})            # garden is on/off only
+    group = {"op": "light.turn_on", "entity": "all", "only": "on", "params": {"brightness_pct": 50}}
+    res = resolve(LAYOUT, v, [group], LIGHTS)
+    assert not res.refused
+    assert LAYOUT.get(res.new, "light.kitchen", "brightness_pct") == 50
+
+
+def test_group_stays_inside_the_checks_devices():
+    v = vec({"switch.living_room_plug": "on", "switch.main_power": "on", "switch.oven": "on"})
+    plugs = ["switch.living_room_plug", "switch.kids_room_plug"]
+    res = resolve(LAYOUT, v, [{"op": "switch.turn_off", "entity": "all", "only": "on"}], plugs)
+    assert [a["entity"] for a in res.applied] == ["switch.living_room_plug"]   # main power and oven stay on
+
+
+@pytest.mark.parametrize("action, group", [
+    ({"op": "light.turn_off", "entity": "all"}, None),                          # no request check
+    ({"op": "light.turn_off", "entity": "all", "only": "locked"}, LIGHTS),      # not a light word
+])
+def test_groups_the_resolver_refuses(action, group):
+    assert resolve(LAYOUT, vec(), [action], group).refused
+
+
+def test_only_words_are_the_boards_words():
+    from grammar_gen import GROUP_SERVICES, ONLY_WORDS
+    for dom in GROUP_SERVICES:
+        assert tuple(ONLY_WORDS.get(dom, ["on", "off"])) == state.BIT_WORDS.get(dom, state.ON_OFF)
+
+
+def test_group_is_in_the_grammar_only_with_the_feature():
+    from grammar_gen import generate
+    assert '\\"entity\\":\\"all\\"' in generate(HOME)
+    assert '"all' not in generate(dict(HOME, features=["toggle"]))
+
+
+GROUP_QUERIES = ["Açık olan ışıkları kapat", "Açık kalan prizleri kapat", "Açık olan kameraları kapat",
+                 "Açık olan ışıkları yüzde 50 yap", "Kapalı olan panjurları aç", "Salonda açık kalan ışıkları kapat",
+                 "Bütün ışıkları kapat"]
+
+
+@pytest.mark.parametrize("query", GROUP_QUERIES)
+def test_one_group_action_passes_the_check_and_both_states(query):
+    """A filter case of state_cases.jsonl: one group action is allowed by the check and right in both states."""
+    from check import Checker
+    from gbnf_testkit import matches
+    from prompt import compact
+    checker = Checker(HOME, yaml.safe_load((ROOT / "homes" / "lexicon.yaml").read_text(encoding="utf-8")))
+    cases = [c for c in load_state_cases() if c["query"] == query]
+    assert len(cases) == 2
+    plan = checker.plan(query)
+    first = cases[0]["expected"]["actions"][0]
+    group = {"op": first["op"], "entity": "all"}
+    if "Bütün" not in query:
+        group["only"] = "closed" if "Kapalı" in query else "on"
+    if "params" in first:
+        group["params"] = first["params"]
+    reply = {"kind": "command", "actions": [group]}
+    assert matches(parse_gbnf(plan.grammar), compact(reply)), plan.reason
+    for case in cases:
+        assert cli_state_score(case, reply, plan.candidates), case["state"]
