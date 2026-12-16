@@ -56,7 +56,7 @@ Evin anlık durumu, bit-packing rehberindeki gibi tek bir byte vektöründe tutu
 ./start.sh --state homes/demo-home-extended.state.yaml --show-state   # byte düzeni, hex, okunur metin
 ```
 
-`--state` ile model çıktısından sonra bir çözücü çalışır: zaten istenen durumdaki cihazın komutu atlanır, aynı alana farklı değer yazan iki komut varsa hiçbiri uygulanmaz, geri kalan yazılır ve yeni durum okunur. Model durumu görmez (takım kararı, 2026-12-16): çıktısı kod tarafında durumla karşılaştırılır, karar orada verilir. `--state-in-prompt` isteğin ilgili cihazlarının durumunu prompt'a ekler, sadece karşılaştırma için. `--batch`'te `state` alanı olan bir vaka o durumda çalışır.
+`--state` ile model çıktısından sonra bir çözücü çalışır: zaten istenen durumdaki cihazın komutu atlanır, aynı alana farklı değer yazan iki komut varsa hiçbiri uygulanmaz, geri kalan yazılır ve yeni durum okunur. Model durumu görmez (takım kararı, 2026-12-16): çıktısı kod tarafında durumla karşılaştırılır, karar orada verilir. `--state-in-prompt` isteğin ilgili cihazlarının durumunu prompt'a ekler, sadece karşılaştırma için. `--batch`'te `state` alanı olan bir vaka o durumda çalışır. Etkileşimli modda çözücünün sonucu kullanıcıya Türkçe söylenir (`demo/feedback.py`): "Salon ışığı: açık, %70 → kapalı.", "Ön kapı kilidi zaten kilitli.", çelişkide "hiçbir şey yapmadım. Hangisini istiyorsun?".
 
 Diğer modlar (seçenekler `demo/cli.py`'ye aynen geçer):
 
