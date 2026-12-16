@@ -78,6 +78,15 @@ GROUP_RULES = """\
   "locked"/"unlocked" for locks. You do not know the state; the home picks the devices.
 """
 
+# Added to RULES for a registry with "features: [query]".
+QUERY_RULES = """\
+- Questions about the current state ("... mı/mi/mu/mü?", "kaç", "hangi") are not commands: answer with
+  {"kind":"query","entity":"<device id>"} for one device, or {"kind":"query","entity":"all"} for every device of
+  the kind (and room) the request names; add "only" ("on", "off", "open", "closed", "locked", "unlocked") when it
+  asks which of them are in that state. On/off sensors (motion, doors, gas, leak) can be asked about too.
+  You do not know the state; the home answers. A polite command ("kapatır mısın?") is still a command.
+"""
+
 # Teach the output shapes. Keep these off the devices and phrasings in demo/cases.jsonl,
 # or the batch score measures copying instead of discrimination.
 EXAMPLES: list[tuple[str, dict]] = [
@@ -134,11 +143,17 @@ GROUP_EXAMPLES: list[tuple[str, dict]] = [
 ]
 
 
+QUERY_EXAMPLES: list[tuple[str, dict]] = [
+    ("Balkon kapısı açık mı?", {"kind": "query", "entity": "binary_sensor.balcony_door"}),
+    ("Hangi fanlar çalışıyor?", {"kind": "query", "entity": "all", "only": "on"}),
+]
+
+
 def examples(registry: dict) -> list[tuple[str, dict]]:
     """The few-shot examples for this home: the toggle and group ones only where the grammar has them."""
     feats = features(registry)
     return (EXAMPLES + (TOGGLE_EXAMPLES if "toggle" in feats else [])
-            + (GROUP_EXAMPLES if "group" in feats else []))
+            + (GROUP_EXAMPLES if "group" in feats else []) + (QUERY_EXAMPLES if "query" in feats else []))
 
 
 def compact(obj: object) -> str:
@@ -195,6 +210,7 @@ def system_prompt(registry: dict) -> str:
     devices = [line(e) for e in entities if domain_of(e["id"]) not in READ_ONLY]
     sensors = [line(e) for e in entities if domain_of(e["id"]) in READ_ONLY]
     return (RULES + (TOGGLE_RULES if "toggle" in feats else "") + (GROUP_RULES if "group" in feats else "")
+            + (QUERY_RULES if "query" in feats else "")
             + state_values(entities)
             + "\nDevices you can control (id \"Turkish name\": services):\n" + "\n".join(devices)
             + "\n\nSensors (read-only, only for automation triggers and conditions):\n" + "\n".join(sensors) + "\n")

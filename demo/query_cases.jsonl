@@ -1,0 +1,11 @@
+{"query":"Ön kapı kilitli mi?","expected":{"kind":"query","entity":"lock.front_door"}}
+{"query":"Salon ışığı açık mı?","expected":{"kind":"query","entity":"light.living_room"}}
+{"query":"Kombi çalışıyor mu?","expected":{"kind":"query","entity":"climate.combi_boiler"}}
+{"query":"Mutfakta gaz kaçağı var mı?","expected":{"kind":"query","entity":"binary_sensor.kitchen_gas"}}
+{"query":"Koridorda hareket var mı?","expected":{"kind":"query","entity":"binary_sensor.hallway_motion"}}
+{"query":"Televizyon açık mı?","expected":{"kind":"query","entity":"media_player.living_room_tv"}}
+{"query":"Yatak odası panjuru açık mı?","expected":{"kind":"query","entity":"cover.bedroom_blind"}}
+{"query":"Hangi ışıklar açık?","expected":{"kind":"query","entity":"all","only":"on"}}
+{"query":"Kaç tane priz açık?","expected":{"kind":"query","entity":"all","only":"on"}}
+{"query":"Hangi kapılar kilitli?","expected":{"kind":"query","entity":"all","only":"locked"}}
+{"query":"Mutfak ışığını kapatır mısın?","expected":{"kind":"command","actions":[{"op":"light.turn_off","entity":"light.kitchen"}]}}

@@ -9,7 +9,7 @@ v2 adds: fan, cover, valve, siren, camera, media_player, select (actions);
 binary_sensor (state triggers/conditions); sensor (numeric_state
 triggers/conditions); per-entity climate ranges; light colour modes.
 Optional "features:" in the registry: toggle (services whose direction the state decides) and
-group ("entity":"all", optionally "only" devices in one state).
+group ("entity":"all", optionally "only" devices in one state) and query (questions about the state).
 
 Usage (Python 3.10+, needs PyYAML):
     python3 tools/grammar_gen.py homes/demo-home-extended.yaml > grammars/demo-home-extended.gbnf
@@ -48,7 +48,7 @@ SIMPLE_SERVICES = {
 }
 
 # Optional parts of the grammar a registry turns on with a top-level "features:" list.
-FEATURES = ("toggle", "group")
+FEATURES = ("toggle", "group", "query")
 # "toggle" (2026-12-16): services that leave the direction to the device's state ("tersine çevir",
 # "açıksa kapat, kapalıysa aç"). The model does not see the state; the resolver (demo/state.py) reads
 # it and picks turn_on/turn_off, open/close, play/pause. Home Assistant has these services too. No lock
@@ -60,6 +60,9 @@ TOGGLE_SERVICES = {"light": ["toggle"], "switch": ["toggle"], "climate": ["toggl
 # expand_groups), so a group may reach more devices than the action limit. The model does not see the state.
 GROUP_SERVICES = {"light": ["turn_on", "turn_off"], **{d: SIMPLE_SERVICES[d] for d in
                   ("switch", "lock", "fan", "cover", "valve", "siren", "camera", "media_player")}}
+# "query" (2026-12-16): {"kind":"query","entity":<id>} asks for one device's state, "entity":"all" (+ "only") for
+# the request check's devices. The code answers from the state; the model only picks what is asked about.
+QUERY_ONLY = ["on", "off", "open", "closed", "locked", "unlocked"]
 # "only" words: the domain's board bit as 1 / 0 (demo/state.py BIT_WORDS; a test keeps them in step).
 ONLY_WORDS = {"lock": ["locked", "unlocked"], "cover": ["open", "closed"], "valve": ["open", "closed"]}
 
@@ -303,10 +306,11 @@ def generate(registry: dict, durations: bool = True) -> str:
                 rule(name, body + " " + lit("}"))
                 actions.append(name)
 
-    # ---- command
-    rule("action", alts(actions))
-    rule("actions", lit("[") + " action ( " + lit(",") + f" action ){{0,{MAX_ACTIONS - 1}}} " + lit("]"))
-    rule("command", lit('{"kind":"command","actions":') + " actions " + lit("}"))
+    # ---- command (none when nothing can be switched: a question about a sensor only)
+    if actions:
+        rule("action", alts(actions))
+        rule("actions", lit("[") + " action ( " + lit(",") + f" action ){{0,{MAX_ACTIONS - 1}}} " + lit("]"))
+        rule("command", lit('{"kind":"command","actions":') + " actions " + lit("}"))
 
     # ---- automation building blocks (v1)
     rule("hour", '[0-1] [0-9] | "2" [0-3]')
@@ -355,8 +359,9 @@ def generate(registry: dict, durations: bool = True) -> str:
     rule("condition", alts(conditions))
     rule("triggers", lit("[") + " trigger ( " + lit(",") + f" trigger ){{0,{MAX_TRIGGERS - 1}}} " + lit("]"))
     rule("conditions", lit("[") + " condition ( " + lit(",") + f" condition ){{0,{MAX_CONDITIONS - 1}}} " + lit("]"))
-    rule("automation", lit('{"kind":"automation","triggers":') + " triggers ( " + lit(',"conditions":')
-         + " conditions )? " + lit(',"actions":') + " actions " + lit("}"))
+    if actions:
+        rule("automation", lit('{"kind":"automation","triggers":') + " triggers ( " + lit(',"conditions":')
+             + " conditions )? " + lit(',"actions":') + " actions " + lit("}"))
 
     # ---- clarify: pick between devices of one domain
     multi = [d for d in act_domains if len(by_domain[d]) >= 2]
@@ -367,7 +372,14 @@ def generate(registry: dict, durations: bool = True) -> str:
         rule("clarify", lit('{"kind":"clarify","options":') + " ( " + alts(f"{rname(d)}-options" for d in multi) + " ) " + lit("}"))
     # clarify only exists when some domain has two devices (always true for whole homes,
     # not for a registry narrowed to a few entities).
-    out[2] = "root ::= " + alts(["command", "automation"] + (["clarify"] if multi else []) + ["reject"])
+    asks = "query" in features(registry)
+    if asks:
+        doms = [d for d in STATE_DOMAINS if by_domain[d]]
+        rule("query-only", alts(jstr(w) for w in QUERY_ONLY))
+        rule("query", lit('{"kind":"query","entity":') + " ( " + alts(entity_rule(d) for d in doms) + " | "
+             + jstr("all") + " ( " + lit(',"only":') + " query-only )? ) " + lit("}"))
+    out[2] = "root ::= " + alts((["command", "automation"] if actions else []) + (["clarify"] if multi else [])
+                                + (["query"] if asks else []) + ["reject"])
     rule("reject", lit('{"kind":"reject","reason":') + " ( " + jstr("unsupported_device") + " | " + jstr("out_of_scope") + " ) " + lit("}"))
 
     # ---- entities

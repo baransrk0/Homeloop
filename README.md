@@ -110,6 +110,16 @@ Toggle'a uygun 7 istekten iki durumda da doğru olan 0'dan 5'e çıktı (kalan: 
 
 Filtre tipindeki 7 istekten iki durumda da doğru olan 1'den 6'ya çıktı. Kalan: "Açık olan ışıkları yüzde 50 yap"ta model `"only":"on"` yazmıyor, kapalı ışıkları da açıyor. Sınır: "açık ışıkları" gibi "olan/kalan" geçmeyen bir ifadede grup sunulmaz. Yeni istekleri biz yazdık; aynı uyarı geçerli.
 
+### Durum soruları
+
+"Ön kapı kilitli mi?", "Hangi ışıklar açık?", "Mutfakta gaz kaçağı var mı?" gibi sorularda model sadece neyin sorulduğunu yazar (`features: [query]`): `{"kind":"query","entity":"lock.front_door"}`, ya da istekteki cihazların hepsi için `{"kind":"query","entity":"all","only":"on"}`. Cevabı kod durumdan okur (`demo/query.py`), model uyduramaz: "Ön kapı kilidi: kilitli.", "Açık olanlar (3): Salon ışığı, …". Açık/kapalı sensörler (hareket, kapı, gaz) de sorulabilir; sıcaklık gibi sayısal okumalar durum vektöründe olmadığı için henüz sorulamaz. İstek kontrolü soruyu "mı/mi/mu/mü", "kaç", "hangi" ile tanır; "kapatır mısın?" komut olarak kalır. Etkileşimli modda cevap `--state` ile basılır.
+
+```bash
+./start.sh --batch demo/query_cases.jsonl        # 10 soru + 1 kibar komut
+```
+
+Qwen3-1.7B (2026-12-16): `query_cases.jsonl` 11/11. Aynı ayarda `cases.jsonl` 33 → 32/35 ("yüzde 30'a düşür"de önce kapatıp sonra açıyor: prompt uzadıkça küçük model başka cevaplarda da kayıyor), `state_cases.jsonl` 24 → 23/32 (iki durumda da doğru 11/16, değişmedi). Soruları biz yazdık.
+
 ### Model karşılaştırması
 
 35 test isteği, aynı prompt, grammar açık, Q4_K_M (2026-12-04). "Tam" = JSON'un tamamı doğru.

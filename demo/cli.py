@@ -38,6 +38,7 @@ from gbnf_testkit import Grammar, GbnfSyntaxError, matches, parse_gbnf  # noqa: 
 from grammar_gen import generate  # noqa: E402
 from llama_server import Client, Completion, LocalServer, ServerError  # noqa: E402
 from prompt import build_messages, compact, display_name, examples  # noqa: E402
+from query import answer  # noqa: E402
 from score import Score, score, summarize  # noqa: E402
 from state import Layout, Resolution, changed, end_state, resolve  # noqa: E402
 
@@ -218,6 +219,9 @@ def describe(output: dict | None, names: dict[str, str]) -> str:
             return "clarify: " + " or ".join(entity(o) for o in output["options"]) + "?"
         if kind == "reject":
             return f"reject: {output.get('reason')}"
+        if kind == "query":
+            only = f" that are {output['only']}" if output.get("only") else ""
+            return f"query: {entity(output['entity']) if output['entity'] != 'all' else 'all asked devices' + only}?"
         return f"unknown kind {kind!r}"
     except (KeyError, TypeError, AttributeError):
         return "unexpected JSON shape"
@@ -263,6 +267,12 @@ def repl(client: Client, setup: Setup, args: argparse.Namespace) -> int:
         if state is not None and r.grammar_ok and r.output and r.output.get("kind") == "command":
             state, line = apply_command(setup, state, r.output, r.plan.candidates if r.plan else None)
             print(f"  state: {line}")
+        if r.grammar_ok and r.output and r.output.get("kind") == "query":
+            if state is None:
+                print("  » Evin durumu bilinmiyor (--state ile başlat).")
+            for line in answer(setup.layout, setup.names, state, r.output,
+                               r.plan.candidates if r.plan else None) if state is not None else []:
+                print(f"  » {line}")
         print("  " + " · ".join(stats))
 
 

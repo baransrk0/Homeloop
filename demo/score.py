@@ -41,6 +41,8 @@ def score(expected: dict, got: object) -> Score:
         op = Counter(str(a.get("op")) for a in want) == Counter(str(a.get("op")) for a in have)
         entity = Counter(str(a.get("entity")) for a in want) == Counter(str(a.get("entity")) for a in have)
         return Score(kind, op, entity, exact)
+    if expected["kind"] == "query":
+        return Score(kind, None, kind and got.get("entity") == expected.get("entity"), exact)
     if expected["kind"] == "clarify":
         options = got.get("options") if kind else None
         entity = isinstance(options, list) and sorted(map(str, options)) == sorted(expected["options"])
