@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from grammar_gen import ACTION_DOMAINS, SIMPLE_SERVICES, domain_of
+from grammar_gen import ACTION_DOMAINS, SIMPLE_SERVICES, TOGGLE_SERVICES, domain_of, toggle_services
 
 # Bump when the layout of an existing home changes (order, widths, boards). A stored vector
 # carries it in byte 0; decode() refuses another version. tests/test_state.py pins the layout.
@@ -55,6 +55,8 @@ SERVICES["climate"] |= {"set_temperature", "set_hvac_mode"}
 SERVICES["fan"] |= {"set_preset_mode"}
 SERVICES["cover"] |= {"set_cover_position"}
 SERVICES["select"] |= {"select_option"}
+for _dom, _svcs in TOGGLE_SERVICES.items():   # per entity: grammar_gen.toggle_services()
+    SERVICES[_dom] |= set(_svcs)
 BIT_SERVICES = {"turn_on": 1, "turn_off": 0, "lock": 1, "unlock": 0,
                 "open_cover": 1, "close_cover": 0, "open_valve": 1, "close_valve": 0}
 VALUE_SERVICES = {"set_temperature": "temperature", "set_hvac_mode": "hvac_mode",
@@ -236,11 +238,12 @@ class Layout:
         return (vector >> (self.board_offset[name] * 8)) & ((1 << (self.board_bytes * 8)) - 1)
 
     # ------------------------------------------------------------ snapshot (YAML) in
-    def from_snapshot(self, snapshot: dict | None) -> int:
-        """{entity: state | {state:, <field>:...}} -> vector. Unlisted devices stay as empty()."""
+    def from_snapshot(self, snapshot: dict | None, base: int | None = None) -> int:
+        """{entity: state | {state:, <field>:...}} -> vector. Unlisted devices stay as in `base`
+        (default empty()); a batch case's own state goes on top of --state this way."""
         if snapshot is not None and not isinstance(snapshot, dict):
             raise ValueError("a state snapshot is a mapping of entity id -> state")
-        vector = self.empty()
+        vector = self.empty() if base is None else base
         for eid, raw in (snapshot or {}).items():
             if eid not in self.fields:
                 raise ValueError(f"snapshot: {eid} is not in this home")
@@ -359,8 +362,25 @@ def check_shape(action: object) -> tuple[str, str, str, dict]:
     return dom, service, eid, dict(params)
 
 
-def action_writes(layout: Layout, action: object) -> dict[str, object]:
-    """What one action sets on its device, field by field. Raises ValueError if it cannot."""
+def toggled(layout: Layout, vector: int, eid: str, service: str) -> tuple[str, dict]:
+    """The service and params a toggle means in this state: the opposite of what the device does now."""
+    dom = domain_of(eid)
+    own = layout.fields[eid]
+    if dom == "climate":
+        if own["hvac_mode"].decode(vector) != "off":
+            return "set_hvac_mode", {"hvac_mode": "off"}
+        return "set_hvac_mode", {"hvac_mode": next(m for m in own["hvac_mode"].names if m != "off")}
+    on = own["state"].decode(vector) == 1
+    if service == "media_play_pause":
+        return ("media_pause" if on and own["playback"].decode(vector) == "playing" else "media_play"), {}
+    if dom == "cover":
+        return ("close_cover" if on else "open_cover"), {}
+    return ("turn_off" if on else "turn_on"), {}
+
+
+def action_writes(layout: Layout, vector: int, action: object) -> dict[str, object]:
+    """What one action sets on its device, field by field, in state `vector` (a toggle reads it).
+    Raises ValueError if it cannot."""
     dom, service, eid, params = check_shape(action)
     op = f"{dom}.{service}"
     if eid not in layout.fields:
@@ -368,6 +388,12 @@ def action_writes(layout: Layout, action: object) -> dict[str, object]:
     if dom != domain_of(eid) or service not in SERVICES.get(dom, ()):
         raise ValueError(f"{op} is not a service of {eid}")
     own = layout.fields[eid]
+    if service in ("toggle", "media_play_pause"):
+        if service not in toggle_services(layout.entities[layout.index[eid]]):
+            raise ValueError(f"{op} is not a service of {eid}")
+        if params:
+            raise ValueError(f"{op} on {eid}: unexpected params {sorted(params)}")
+        service, params = toggled(layout, vector, eid, service)
     writes: dict[str, object] = {}
     if service in BIT_SERVICES:
         writes["state"] = BIT_SERVICES[service]
@@ -399,10 +425,10 @@ def action_writes(layout: Layout, action: object) -> dict[str, object]:
     return writes
 
 
-def action_mask(layout: Layout, action: object) -> tuple[int, int]:
-    """(M, T): the bits this action writes and what it writes there."""
+def action_mask(layout: Layout, vector: int, action: object) -> tuple[int, int]:
+    """(M, T): the bits this action writes in state `vector` and what it writes there."""
     m = t = 0
-    writes = action_writes(layout, action)
+    writes = action_writes(layout, vector, action)
     own = layout.fields[action["entity"]]
     for name, value in writes.items():
         try:
@@ -441,7 +467,7 @@ def resolve(layout: Layout, vector: int, actions: object) -> Resolution:
     masks = []
     for a in actions:
         try:
-            masks.append((a, *action_mask(layout, a)))
+            masks.append((a, *action_mask(layout, vector, a)))
         except ValueError as e:
             res.errors.append(str(e))
     for i, (a, ma, ta) in enumerate(masks):
@@ -459,6 +485,20 @@ def resolve(layout: Layout, vector: int, actions: object) -> Resolution:
         res.applied.append(a)
     res.new = new
     return res
+
+
+def end_state(layout: Layout, vector: int, output: object) -> int | None:
+    """The state a reply leaves the home in, for scoring (cli.py --batch).
+
+    A command goes through the resolver; automation, clarify and reject change nothing now.
+    None when the reply is not an object or the resolver refuses the command.
+    """
+    if not isinstance(output, dict):
+        return None
+    if output.get("kind") != "command":
+        return vector
+    res = resolve(layout, vector, output.get("actions"))
+    return None if res.refused else res.new
 
 
 def changed(layout: Layout, old: int, new: int) -> list[tuple[str, str]]:

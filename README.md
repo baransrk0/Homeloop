@@ -56,7 +56,7 @@ Evin anlık durumu, bit-packing rehberindeki gibi tek bir byte vektöründe tutu
 ./start.sh --state homes/demo-home-extended.state.yaml --show-state   # byte düzeni, hex, okunur metin
 ```
 
-`--state` ile model çıktısından sonra bir çözücü çalışır: zaten istenen durumdaki cihazın komutu atlanır, aynı alana farklı değer yazan iki komut varsa hiçbiri uygulanmaz, geri kalan yazılır ve yeni durum okunur. Model durumu varsayılan olarak görmez; `--state-in-prompt` isteğin ilgili cihazlarının durumunu prompt'a ekler (karşılaştırma için). `--batch` durumsuz kalır.
+`--state` ile model çıktısından sonra bir çözücü çalışır: zaten istenen durumdaki cihazın komutu atlanır, aynı alana farklı değer yazan iki komut varsa hiçbiri uygulanmaz, geri kalan yazılır ve yeni durum okunur. Model durumu görmez (takım kararı, 2026-12-16): çıktısı kod tarafında durumla karşılaştırılır, karar orada verilir. `--state-in-prompt` isteğin ilgili cihazlarının durumunu prompt'a ekler, sadece karşılaştırma için. `--batch`'te `state` alanı olan bir vaka o durumda çalışır.
 
 Diğer modlar (seçenekler `demo/cli.py`'ye aynen geçer):
 
@@ -70,6 +70,31 @@ Diğer modlar (seçenekler `demo/cli.py`'ye aynen geçer):
 ```
 
 Başka bir GGUF denemek için: `HOMELOOP_MODEL=/yol/model.gguf ./start.sh`. Test isteklerini `demo/cases.jsonl`'a ekleyebilirsin (satır başına `{"query": ..., "expected": {...}}`); bizim yazmadığımız istekler en değerli olanlar.
+
+### Durumlu değerlendirme
+
+`demo/state_cases.jsonl`'daki her istek iki farklı ev durumuyla gelir ("Salon ışığını tersine çevir": ışık açıkken kapat, kapalıyken aç). Her vaka kendi durumunda çalışır ve bir ölçüt daha alır: `state`, yani modelin cevabı evi beklenen komutla aynı duruma getiriyor mu (ikisi de çözücüden geçer).
+
+```bash
+./start.sh --batch demo/state_cases.jsonl                    # (a) model durumu görmez
+./start.sh --batch demo/state_cases.jsonl --state-in-prompt  # (b) ilgili cihazların durumu prompt'ta
+```
+
+İlk ölçüm (2026-12-11, Qwen3-4B, kontrol açık): `state` (a) 11/24, (b) 13/24.
+
+### Toggle
+
+Durumu görmeyen model "açıksa kapat, kapalıysa aç" isteğine doğru `turn_on` / `turn_off` yazamaz: ya iki dalı birden yazar (çözücü çelişki diye reddeder), ya hep aynı yönü seçer, ya da isteği otomasyona çevirir. Ev kaydında `features: [toggle]` açıkken grammar'a `toggle` (ışık, priz/röle, fan, panjur, medya oynatıcı, iki modlu klima) ve `media_play_pause` eklenir: model sadece "tersine çevir" der, yönü çözücü bitten okur. Kilitte toggle yok. İstek kontrolü toggle'ı sadece istek yönü duruma bırakıyorsa sunar ("tersine", "değiştir", iki "-sa/-se" dalı); yoksa düz "aç" bile çalışan bir pompayı kapatabilirdi.
+
+Qwen3-1.7B, kontrol açık, `--ctx 4096` (2026-12-16):
+
+| | Toggle yok | Toggle |
+|---|---|---|
+| `state_cases.jsonl`: doğru son durum | 7/24 | 15/24 |
+| `state_cases.jsonl`: iki durumda da doğru | 1/12 | 6/12 |
+| `cases.jsonl`: tam | 34/35 | 33/35 |
+
+Toggle'a uygun 7 istekten iki durumda da doğru olan 0'dan 5'e çıktı (kalan: müzikte `media_play_pause` yerine `media_player.toggle`, panjurda konum). Kontrolün işaret kelimeleri ve prompt bu istekler göz önündeyken yazıldı; adil bir sayı için başkalarının yazdığı yeni toggle istekleri gerekiyor.
 
 ### Model karşılaştırması
 
@@ -105,6 +130,7 @@ Testler (model gerekmez): `.venv/bin/python -m pip install -r requirements-dev.t
 | `demo/check.py` | İstek kontrolü: grammar'ı her istek için daraltır |
 | `homes/lexicon.yaml` | Kontrolün cihaz/oda/eylem kelimeleri (Türkçe + İngilizce) |
 | `demo/cases.jsonl` | Batch modu için 35 test isteği ve beklenen çıktıları |
+| `demo/state_cases.jsonl` | Durumlu test: 12 istek, her biri farklı komut gerektiren iki ev durumuyla (24 vaka) |
 | `tests/test_check.py` | İstek kontrolünün testleri |
 | `demo/state.py` | Ev durumu: bit-packed vektör, çözücü (no-op / çakışma), okunur metin, XOR fark |
 | `homes/demo-home-extended.state.yaml` | `--state` için örnek durum |

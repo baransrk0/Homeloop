@@ -37,6 +37,7 @@ The demo adds a **request check** before step 1 (`demo/check.py`): it narrows th
 | `demo/check.py` | Request check: narrows the grammar per request from device/room/action words (pure logic) |
 | `homes/lexicon.yaml` | Words for the check: rooms, device kinds (with `is:` parents), verbs, unknown devices/rooms. TR + EN |
 | `demo/cases.jsonl` | Batch test cases: `{"query": ..., "expected": {...}}`, one per line (35) |
+| `demo/state_cases.jsonl` | Stateful cases: `{"query", "state": {snapshot}, "expected"}`. 12 queries, each with two states that need different commands (toggles, "açık olan ... kapat") |
 | `tests/test_check.py` | Golden table for the check + "every case's expected answer is still allowed" (pytest, no model) |
 
 Model weights (`*.gguf`, `models/`) and `.venv/` are gitignored. `start.sh` downloads
@@ -66,6 +67,8 @@ python3 demo/cli.py                                   # interactive
 python3 demo/cli.py --batch demo/cases.jsonl          # accuracy on the test cases
 python3 demo/cli.py --batch demo/cases.jsonl --zero-shot --out report.json
 python3 demo/cli.py --show-prompt                     # print the prompt
+python3 demo/cli.py --batch demo/state_cases.jsonl                    # condition (a): model does not see the state
+python3 demo/cli.py --batch demo/state_cases.jsonl --state-in-prompt  # condition (b): state in the prompt
 
 # With a real model, by hand
 llama-completion -m <model.gguf> --grammar-file grammars/demo-home-extended.gbnf -p "<prompt>"
@@ -135,18 +138,26 @@ v2 additions over v1 (pipeline code must handle them): the new domains above, li
 
 ## Design decisions (agreed)
 
-- **State goes in the prompt, the grammar goes to the decoder.** The model never reads the GBNF; it is passed as
-  `--grammar-file`, the `"grammar"` field of llama-server, or `LlamaGrammar` in llama-cpp-python.
-- Prompt order: fixed instructions + output format in words + device list first (prefix cache), then the
-  per-turn state block (`light.kitchen=off; climate.bedroom=heat,21; ...`), then the user request.
+- **The model does not get the state (2026-12-16).** The code compares the model's output with the state
+  (resolver in `demo/state.py`: no-op, conflict, apply) and decides there.
+- The grammar goes to the decoder: the model never reads the GBNF; it is passed as `--grammar-file`, the
+  `"grammar"` field of llama-server, or `LlamaGrammar` in llama-cpp-python.
+- Prompt order: fixed instructions + output format in words + device list first (prefix cache), then the user request.
 - The state store (or Home Assistant) is the only source of truth. After each action, read state back from the
   devices, never from what the model said.
+- **Toggle (2026-12-16)**: registry `features: [toggle]` (`grammar_gen.FEATURES`) adds `toggle` for light, switch,
+  fan, cover, media_player and two-mode climates (one mode "off"), plus `media_player.media_play_pause`. The
+  resolver picks the direction from the state. No lock toggle. The request check offers toggle only when the
+  request leaves the direction open (`check.names_toggle`: "tersi", "değiştir", two "-sa/-se" words); without
+  that gate Qwen3-1.7B wrote toggle for plain "aç" (cases.jsonl 34 → 28). Toggle is named once in the prompt
+  rules, not on every device line (that cost cases.jsonl one more case). `homes/demo-home.yaml` has no
+  features, so the v1 regression diff still holds.
 - Per-turn (state-aware) grammar is for hard invalidity only: drop unavailable devices, optionally narrow to the
   mentioned room's entities, always keep `clarify` and `reject`. Do **not** block idempotent actions (turn_on on an
   already-on light): forcing the model away from its intent can push it to the wrong device. Policy (e.g. no unlock
   in security mode) belongs in the risk gate.
-- Planned evaluation: (a) no state, (b) state in prompt, (c) state in prompt + state-aware grammar, on the same requests.
-  The test set must include state-dependent commands (relative "biraz ısıt", toggles, questions), not only absolute ones.
+- Evaluation: (a) no state in the prompt is the design; (b) state in the prompt (`--state-in-prompt`) is a comparison
+  only. The test set must include state-dependent commands (relative "biraz ısıt", toggles, questions), not only absolute ones.
 
 ## Demo (v1)
 
@@ -164,6 +175,17 @@ v2 additions over v1 (pipeline code must handle them): the new domains above, li
   unsupported_device; nothing from the home → reject out_of_scope; one singular device word, no room, exactly two
   devices of one domain → clarify; else narrow actions to the matching devices (sensors, clarify, reject stay).
   A room word attaches to the nearest device word before it, else after it, never across another device word.
+- Stateful batch: a case with `"state"` runs in that state (on top of `--state`, if given) and gets one more
+  metric, `state`: the reply leaves the home as the expected command does (both through the resolver, so an
+  equivalent command or an extra no-op counts as right; a refused command is wrong). (a) vs (b) = the same file
+  without / with `--state-in-prompt`. Condition (c) needs an availability notion first (not in the vector).
+- Stateful results (2026-12-11, `state_cases.jsonl`, Qwen3-4B Q4_K_M from Ollama, check on): state 11/24 (a),
+  13/24 (b); exact 5/24, 6/24. Typical errors: both branches of "açıksa kapat, kapalıysa aç" in one command
+  (refused as a conflict), "-sa/-se" read as an automation condition, lock toggled the wrong way.
+- Toggle results (2026-12-16, Qwen3-1.7B, check on, `--ctx 4096`; Qwen3-4B froze the 8 GB dev Mac): state_cases
+  state 7/24 → 15/24, pairs right in both states 1/12 → 6/12; cases.jsonl exact 34/35 → 33/35 (the extra miss:
+  a spurious trigger on the sunset automation). `exact` stays low on state_cases: the expected outputs are the
+  plain ops, `state` is the metric. The gate words and prompt were written with these cases in view.
 - Results (2026-12-04, 35 cases, few-shot, exact with check / without): Qwen3-1.7B 33/24 (default),
   Qwen2.5-1.5B 31/21, Qwen3.5-2B 30/28. Without check on the first 31 cases: Llama-3.2-1B 10, Gemma-3-1B 3,
   LFM2-1.2B 3, Qwen2.5-0.5B 3, Kumru-2B 2 (setup verified; it rejects almost everything with this English prompt).
