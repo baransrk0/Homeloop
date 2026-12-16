@@ -11,8 +11,10 @@ action words in the request (homes/lexicon.yaml) and builds a grammar for this r
 - one device word that fits exactly two devices, no room      -> only clarify between them
 - otherwise                                                  -> only the devices that fit; sensors
   stay (automation triggers), clarify and reject stay; a trigger may hold "for" a time only when
-  the request names a duration ("5 dakika"), and toggle (registry feature) only when it leaves the
-  direction to the state
+  the request names a duration ("5 dakika"), toggle (registry feature) only when it leaves the
+  direction to the state, and a group ("entity":"all", registry feature) only for "tüm/bütün X" or
+  "açık olan / kapalı kalan X"; the group is this plan's candidates. A question ("kilitli mi?", "kaç",
+  "hangi"; query, registry feature) also takes on/off sensors (motion, doors, gas) as candidates
 
 Pure logic, no I/O beyond reading the lexicon. The model still writes the output; when only one
 output is left, the grammar forces it. The decision rules here are policy: change them here, not
@@ -38,6 +40,14 @@ _DURATION_UNITS = ("dakika", "saniye", "minute", "second", "hour")
 # "Sulama pompasını aç" when it was (2026-12-16), which turns an already running pump off.
 _TOGGLE_WORDS = ("tersi", "degistir", "toggle")
 _CONDITIONAL = re.compile(r"\w{2,}(?:sa|se)")
+# A group reaches every candidate: only when the request says so ("tüm", "bütün", "hepsi") or picks
+# devices by their state ("açık olan", "kapalı kalan"). A plain "ışıkları kapat" keeps listing devices.
+_GROUP_WORDS = ("olan", "kalan")
+# A question about the state: the "mı/mi/mu/mü" particle, "kaç", "hangi". Not "kapatır mısın": a polite
+# command keeps the command grammar only.
+# "kaç" only as a whole word: "kaçağı" (leak) starts the same.
+_QUESTION_WORDS = ("mi", "mu", "midir", "mudur", "kac")
+_QUESTION_STARTS = ("hangi",)
 _COUNT_WORDS = ("bir", "iki", "uc", "dort", "bes", "alti", "yedi", "sekiz", "dokuz", "on", "yarim", "birkac")
 
 
@@ -82,6 +92,7 @@ class Plan:
     reason: str                        # one line for the user
     candidates: list[str] = field(default_factory=list)   # action entities the grammar allows
     mentions: list[Mention] = field(default_factory=list)
+    features: list[str] = field(default_factory=list)     # registry features this grammar offers (toggle, ...)
 
 
 class Checker:
@@ -188,6 +199,7 @@ class Checker:
             return self._reject("out_of_scope", "no device, room or action of this home in the request",
                                 mentions, decision="out_of_scope")
 
+        asking = "query" in (self.registry.get("features") or []) and names_query(query)
         allowed: list[dict] = []
         if devices:
             for d in devices:
@@ -197,7 +209,8 @@ class Checker:
                     where = f" in the {room.word.target} (\"{room.text}\")" if room else ""
                     return self._reject("unsupported_device",
                                         f"no {d.word.target} (\"{d.text}\"){where} in this home", mentions)
-                allowed += [e for e in fits if domain_of(e["id"]) not in READ_ONLY]
+                allowed += [e for e in fits if domain_of(e["id"]) not in READ_ONLY
+                            or (asking and domain_of(e["id"]) == "binary_sensor")]
             if not allowed:
                 names = ", ".join(f"{d.word.target} (\"{d.text}\")" for d in devices)
                 return self._reject("unsupported_device", f"{names}: only a sensor here, nothing to switch", mentions)
@@ -222,24 +235,26 @@ class Checker:
             if bad:
                 return self._reject("unsupported_device", f"{bad} is outside the range of {', '.join(ids)}", mentions)
         single = devices[0] if len(devices) == 1 else None
-        if (single and not single.plural and self.room_of(single, mentions) is None
+        # "kaç priz", "hangi kamera": Turkish counts with a singular noun; that asks about all of them.
+        many = asking and any(t == "kac" or t.startswith("hangi") for t in (fold(t) for t in tokenize(query)))
+        if (single and not single.plural and not many and self.room_of(single, mentions) is None
                 and len(ids) == 2 and domain_of(ids[0]) == domain_of(ids[1])):
             output = '{"kind":"clarify","options":["' + '","'.join(ids) + '"]}'
             return Plan(f"root ::= {lit(output)}\n", "clarify",
                         f'"{single.text}" fits 2 devices and no room is given', ids, mentions)
 
         narrowed = dict(self.registry, entities=allowed + [e for e in self.entities
-                                                           if domain_of(e["id"]) in READ_ONLY])
+                                                           if domain_of(e["id"]) in READ_ONLY and e not in allowed])
         shown = ", ".join(ids[:4]) + (f", … ({len(ids)} in all)" if len(ids) > 4 else "")
         found = " · ".join(f"{m.text}→{m.word.target}" for m in mentions)
         hold = names_duration(query)
-        toggle = names_toggle(query)
-        if not toggle:
-            narrowed["features"] = [f for f in self.registry.get("features") or [] if f != "toggle"]
+        feats = self.registry.get("features") or []
+        gates = {"toggle": names_toggle, "group": names_group, "query": names_query}
+        offered = [f for f in feats if gates.get(f, lambda q: True)(query)]
+        narrowed["features"] = offered
         return Plan(generate(narrowed, durations=hold), "narrowed",
                     f"{found} ⇒ only {shown}" + ("" if hold else " (no duration)")
-                    + (" (toggle)" if toggle and "toggle" in (self.registry.get("features") or []) else ""),
-                    ids, mentions)
+                    + "".join(f" ({f})" for f in offered), ids, mentions, offered)
 
     def _is_sensor_word(self, m: Mention) -> bool:
         return m.category == "kind" and any(
@@ -313,3 +328,15 @@ def names_toggle(query: str) -> bool:
     if any(t.startswith(_TOGGLE_WORDS) for t in tokens):
         return True
     return sum(bool(_CONDITIONAL.fullmatch(t)) for t in tokens) >= 2
+
+
+def names_group(query: str) -> bool:
+    """True for "tüm ışıkları", "açık olan prizleri", "kapalı kalan panjurları"; false for "ışıkları kapat"."""
+    tokens = [fold(t) for t in tokenize(query)]
+    return any(t.startswith(_QUANTIFIERS + _GROUP_WORDS) for t in tokens)
+
+
+def names_query(query: str) -> bool:
+    """True for "kapı kilitli mi", "kaç ışık açık", "hangi pencereler açık"; false for "kapatır mısın"."""
+    tokens = [fold(t) for t in tokenize(query)]
+    return any(t in _QUESTION_WORDS or t.startswith(_QUESTION_STARTS) for t in tokens)

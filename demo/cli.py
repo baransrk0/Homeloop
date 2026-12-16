@@ -38,6 +38,7 @@ from gbnf_testkit import Grammar, GbnfSyntaxError, matches, parse_gbnf  # noqa: 
 from grammar_gen import generate  # noqa: E402
 from llama_server import Client, Completion, LocalServer, ServerError  # noqa: E402
 from prompt import build_messages, compact, display_name, examples  # noqa: E402
+from query import answer  # noqa: E402
 from score import Score, score, summarize  # noqa: E402
 from state import Layout, Resolution, changed, end_state, resolve  # noqa: E402
 
@@ -170,7 +171,8 @@ def ask(client: Client, setup: Setup, query: str, args: argparse.Namespace, stat
     # Only the devices the check left (PDF "SLM ile köprü"); none when the grammar already fixes the reply.
     if args.state_in_prompt and state is not None and not (plan and plan.decision in ("reject", "out_of_scope")):
         state_text = setup.layout.describe(state, plan.candidates if plan and plan.candidates else None)
-    messages = build_messages(setup.registry, query, few_shot=not args.zero_shot, state=state_text)
+    messages = build_messages(setup.registry, query, few_shot=not args.zero_shot, state=state_text,
+                              offered=plan.features if plan else None)
     grammar = None if args.no_grammar else (plan.grammar if plan else setup.grammar_text)
     completion = client.chat(messages, grammar,
                              max_tokens=args.max_tokens, temperature=args.temperature, seed=args.seed)
@@ -218,6 +220,9 @@ def describe(output: dict | None, names: dict[str, str]) -> str:
             return "clarify: " + " or ".join(entity(o) for o in output["options"]) + "?"
         if kind == "reject":
             return f"reject: {output.get('reason')}"
+        if kind == "query":
+            only = f" that are {output['only']}" if output.get("only") else ""
+            return f"query: {entity(output['entity']) if output['entity'] != 'all' else 'all asked devices' + only}?"
         return f"unknown kind {kind!r}"
     except (KeyError, TypeError, AttributeError):
         return "unexpected JSON shape"
@@ -261,14 +266,22 @@ def repl(client: Client, setup: Setup, args: argparse.Namespace) -> int:
         print(r.text)
         print(f"  {describe(r.output, setup.names)}")
         if state is not None and r.grammar_ok and r.output and r.output.get("kind") == "command":
-            state, line = apply_command(setup, state, r.output)
+            state, line = apply_command(setup, state, r.output, r.plan.candidates if r.plan else None)
             print(f"  state: {line}")
+        if r.grammar_ok and r.output and r.output.get("kind") == "query":
+            if state is None:
+                print("  » Evin durumu bilinmiyor (--state ile başlat).")
+            for line in answer(setup.layout, setup.names, state, r.output,
+                               r.plan.candidates if r.plan else None) if state is not None else []:
+                print(f"  » {line}")
         print("  " + " · ".join(stats))
 
 
-def apply_command(setup: Setup, state: int, output: dict) -> tuple[int, str]:
-    """Run a command reply through the resolver: the state after it, and one line saying what happened."""
-    res = resolve(setup.layout, state, output.get("actions"))
+def apply_command(setup: Setup, state: int, output: dict,
+                  group: list[str] | None = None) -> tuple[int, str]:
+    """Run a command reply through the resolver: the state after it, and one line saying what happened.
+    `group`: the request check's devices, for "entity":"all" actions."""
+    res = resolve(setup.layout, state, output.get("actions"), group)
     return res.new, state_line(setup, res)
 
 
@@ -289,11 +302,12 @@ def state_line(setup: Setup, res: Resolution) -> str:
     return " · ".join(parts) or "no change"
 
 
-def state_score(layout: Layout, start: int, expected: dict, got: dict | None) -> bool:
+def state_score(layout: Layout, start: int, expected: dict, got: dict | None,
+                group: list[str] | None = None) -> bool:
     """The reply leaves the home as the expected command does. Counts a different but equivalent
     command (turn_on with brightness 100 on a light already at 100 %) and a skipped no-op as right."""
     want = end_state(layout, start, expected)
-    return want is not None and end_state(layout, start, got) == want
+    return want is not None and end_state(layout, start, got, group) == want
 
 
 def case_devices(case: dict, got: dict | None) -> list[str]:
@@ -314,7 +328,8 @@ def batch(client: Client, setup: Setup, cases: list[dict], args: argparse.Namesp
         r = ask(client, setup, case["query"], args, start)
         s = score(case["expected"], r.output)
         if start is not None and case["expected"]["kind"] == "command":
-            s.state = state_score(setup.layout, start, case["expected"], r.output)
+            s.state = state_score(setup.layout, start, case["expected"], r.output,
+                                  r.plan.candidates if r.plan else None)
         scores.append(s)
         mark = "OK  " if s.exact else "FAIL"
         print(f"{i:>{width}} {mark} {case['query']}  ({r.completion.seconds:.2f} s)")

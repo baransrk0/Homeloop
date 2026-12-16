@@ -96,6 +96,41 @@ Qwen3-1.7B, kontrol açık, `--ctx 4096` (2026-12-16):
 
 Toggle'a uygun 7 istekten iki durumda da doğru olan 0'dan 5'e çıktı (kalan: müzikte `media_play_pause` yerine `media_player.toggle`, panjurda konum). Kontrolün işaret kelimeleri ve prompt bu istekler göz önündeyken yazıldı; adil bir sayı için başkalarının yazdığı yeni toggle istekleri gerekiyor.
 
+### Grup ve durum filtresi
+
+"Açık olan ışıkları kapat" isteğinde durumu görmeyen model hangi ışıkların açık olduğunu bilemez; tüm ışıkları saymaya çalışır ama bir komutta en fazla 4 eylem olabilir (evde 12 ışık var). Ev kaydında `features: [group]` açıkken model tek bir grup eylemi yazar: `{"op":"light.turn_off","entity":"all","only":"on"}`. Çözücü bunu istek kontrolünün bulduğu cihazlar (istekteki cihaz türü ve oda) ile, `only` varsa o durumdaki cihazlarla açar; 4 eylem sınırı yok. Grup cihaz türüne bağlı olduğu için "prizleri kapat" fırını ya da ana şalteri kapsamaz. İstek kontrolü grubu sadece "tüm/bütün/hepsi" ya da "... olan / ... kalan" varsa sunar; kontrol kapalıyken (`--no-check`) grup reddedilir.
+
+`state_cases.jsonl`'a 4 filtre isteği daha eklendi (16 istek, 32 vaka). Qwen3-1.7B, kontrol açık, toggle açık, `--ctx 4096` (2026-12-16):
+
+| | Grup yok | Grup |
+|---|---|---|
+| `state_cases.jsonl`: doğru son durum | 16/32 | 24/32 |
+| `state_cases.jsonl`: iki durumda da doğru | 6/16 | 11/16 |
+| `cases.jsonl`: tam | 33/35 | 33/35 |
+
+Filtre tipindeki 7 istekten iki durumda da doğru olan 1'den 6'ya çıktı. Kalan: "Açık olan ışıkları yüzde 50 yap"ta model `"only":"on"` yazmıyor, kapalı ışıkları da açıyor. Sınır: "açık ışıkları" gibi "olan/kalan" geçmeyen bir ifadede grup sunulmaz. Yeni istekleri biz yazdık; aynı uyarı geçerli.
+
+### Durum soruları
+
+"Ön kapı kilitli mi?", "Hangi ışıklar açık?", "Mutfakta gaz kaçağı var mı?" gibi sorularda model sadece neyin sorulduğunu yazar (`features: [query]`): `{"kind":"query","entity":"lock.front_door"}`, ya da istekteki cihazların hepsi için `{"kind":"query","entity":"all","only":"on"}`. Cevabı kod durumdan okur (`demo/query.py`), model uyduramaz: "Ön kapı kilidi: kilitli.", "Açık olanlar (3): Salon ışığı, …". Açık/kapalı sensörler (hareket, kapı, gaz) de sorulabilir; sıcaklık gibi sayısal okumalar durum vektöründe olmadığı için henüz sorulamaz. İstek kontrolü soruyu "mı/mi/mu/mü", "kaç", "hangi" ile tanır; "kapatır mısın?" komut olarak kalır. Etkileşimli modda cevap `--state` ile basılır.
+
+```bash
+./start.sh --batch demo/query_cases.jsonl        # 10 soru + 1 kibar komut
+```
+
+Toggle, grup ve soru kuralları ile örnekleri prompt'a sadece istek kontrolü o özelliği o istek için sunduysa eklenir (system prompt'un sonuna, sabit kısım önbellekte kalır). Hepsi her istekte dururken küçük model düz isteklerde de kayıyordu ("yüzde 30'a düşür"de önce kapatıp sonra açtı); şimdi işaret kelimesi olmayan bir istek özelliksiz evin prompt'unu birebir görür.
+
+Qwen3-1.7B, `--ctx 4096` (2026-12-16), toggle + grup + soru açık:
+
+| | Özellikler yok | Hepsi |
+|---|---|---|
+| `cases.jsonl`: tam | 34/35 | 34/35 |
+| `state_cases.jsonl`: doğru son durum | — (16 istekte ölçülmedi) | 26/32 |
+| `state_cases.jsonl`: iki durumda da doğru | — | 12/16 |
+| `query_cases.jsonl`: tam | — | 11/11 |
+
+Soruları biz yazdık.
+
 ### Model karşılaştırması
 
 35 test isteği, aynı prompt, grammar açık, Q4_K_M (2026-12-04). "Tam" = JSON'un tamamı doğru.
