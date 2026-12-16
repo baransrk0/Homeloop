@@ -149,11 +149,14 @@ QUERY_EXAMPLES: list[tuple[str, dict]] = [
 ]
 
 
-def examples(registry: dict) -> list[tuple[str, dict]]:
-    """The few-shot examples for this home: the toggle and group ones only where the grammar has them."""
-    feats = features(registry)
-    return (EXAMPLES + (TOGGLE_EXAMPLES if "toggle" in feats else [])
-            + (GROUP_EXAMPLES if "group" in feats else []) + (QUERY_EXAMPLES if "query" in feats else []))
+FEATURE_RULES = {"toggle": TOGGLE_RULES, "group": GROUP_RULES, "query": QUERY_RULES}
+FEATURE_EXAMPLES = {"toggle": TOGGLE_EXAMPLES, "group": GROUP_EXAMPLES, "query": QUERY_EXAMPLES}
+
+
+def examples(registry: dict, offered: list[str] | None = None) -> list[tuple[str, dict]]:
+    """The few-shot examples: the base ones, then those of the features offered (default: all of the home's)."""
+    feats = features(registry) if offered is None else offered
+    return EXAMPLES + [ex for f in FEATURE_EXAMPLES if f in feats for ex in FEATURE_EXAMPLES[f]]
 
 
 def compact(obj: object) -> str:
@@ -200,8 +203,11 @@ def capabilities(entity: dict) -> str:
     return ", ".join(parts)
 
 
-def system_prompt(registry: dict) -> str:
-    feats = features(registry)
+def system_prompt(registry: dict, offered: list[str] | None = None) -> str:
+    """offered: the features the request check offers for this request (default: all of the home's). Their
+    rules go at the end, so a request offered none gets the plain prompt, and the cached prefix is the same
+    for every request (Qwen3-1.7B drifted on plain requests when every rule was always there, 2026-12-16)."""
+    feats = features(registry) if offered is None else offered
 
     def line(e: dict) -> str:
         return f'- {e["id"]} "{display_name(e)}": {capabilities(e)}'
@@ -209,11 +215,11 @@ def system_prompt(registry: dict) -> str:
     entities = registry["entities"]
     devices = [line(e) for e in entities if domain_of(e["id"]) not in READ_ONLY]
     sensors = [line(e) for e in entities if domain_of(e["id"]) in READ_ONLY]
-    return (RULES + (TOGGLE_RULES if "toggle" in feats else "") + (GROUP_RULES if "group" in feats else "")
-            + (QUERY_RULES if "query" in feats else "")
-            + state_values(entities)
+    extra = "".join(FEATURE_RULES[f] for f in FEATURE_RULES if f in feats)
+    return (RULES + state_values(entities)
             + "\nDevices you can control (id \"Turkish name\": services):\n" + "\n".join(devices)
-            + "\n\nSensors (read-only, only for automation triggers and conditions):\n" + "\n".join(sensors) + "\n")
+            + "\n\nSensors (read-only, only for automation triggers and conditions):\n" + "\n".join(sensors) + "\n"
+            + ("\nMore rules:\n" + extra if extra else ""))
 
 
 def state_values(entities: list[dict]) -> str:
@@ -235,14 +241,15 @@ def state_values(entities: list[dict]) -> str:
 
 
 def build_messages(registry: dict, query: str, few_shot: bool = True,
-                   state: list[str] | None = None) -> list[dict]:
+                   state: list[str] | None = None, offered: list[str] | None = None) -> list[dict]:
     """state: decoded device lines (demo/state.py describe()), only with --state-in-prompt.
+    offered: the features the request check offers (default: all of the home's).
 
     They go after the fixed system prompt and the examples, so the cached prefix stays the same.
     """
-    messages = [{"role": "system", "content": system_prompt(registry)}]
+    messages = [{"role": "system", "content": system_prompt(registry, offered)}]
     if few_shot:
-        for example_query, output in examples(registry):
+        for example_query, output in examples(registry, offered):
             messages.append({"role": "user", "content": example_query})
             messages.append({"role": "assistant", "content": compact(output)})
     if state:

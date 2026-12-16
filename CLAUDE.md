@@ -151,8 +151,9 @@ v2 additions over v1 (pipeline code must handle them): the new domains above, li
   fan, cover, media_player and two-mode climates (one mode "off"), plus `media_player.media_play_pause`. The
   resolver picks the direction from the state. No lock toggle. The request check offers toggle only when the
   request leaves the direction open (`check.names_toggle`: "tersi", "değiştir", two "-sa/-se" words); without
-  that gate Qwen3-1.7B wrote toggle for plain "aç" (cases.jsonl 34 → 28). Toggle is named once in the prompt
-  rules, not on every device line (that cost cases.jsonl one more case). `homes/demo-home.yaml` has no
+  that gate Qwen3-1.7B wrote toggle for plain "aç" (cases.jsonl 34 → 28). Toggle is not on the device lines, and
+  a feature's rules and examples enter the prompt only when the check offers that feature (end of the system
+  prompt, so the cached prefix stays the same). `homes/demo-home.yaml` has no
   features, so the v1 regression diff still holds.
 - **Group (2026-12-16)**: registry `features: [group]` adds `{"op":..., "entity":"all", "only":<state>?}` for the
   on/off-style services (`grammar_gen.GROUP_SERVICES`; `only` = the board bit's words, `ONLY_WORDS`). The resolver
@@ -203,9 +204,11 @@ v2 additions over v1 (pipeline code must handle them): the new domains above, li
 - Group results (2026-12-16, same setup, state_cases grown to 16 queries / 32 cases): state 16/32 → 24/32, pairs
   6/16 → 11/16 (filter queries 1/7 → 6/7); cases.jsonl 33/35 both. Left: "Açık olan ışıkları yüzde 50 yap" comes
   without "only", so it turns the off lights on too.
-- Query results (2026-12-16, same setup): query_cases.jsonl 11/11; cases.jsonl 33 → 32/35 (new miss: "yüzde 30'a
-  düşür" as turn_off + turn_on, prompt drift: these requests have no question word, so their grammar is unchanged);
-  state_cases 24 → 23/32, pairs 11/16 unchanged.
+- Query results (2026-12-16, same setup): query_cases.jsonl 11/11; with every feature rule always in the prompt,
+  cases.jsonl fell to 32/35 ("yüzde 30'a düşür" as turn_off + turn_on). Since the rules and examples come only with
+  the features the check offers (`Plan.features` → `build_messages(offered=...)`), a plain request gets the plain
+  prompt word for word: cases.jsonl 34/35 (as without features; the miss is "Alarmı çaldır"), state_cases 26/32,
+  pairs 12/16, query_cases 11/11.
 - Results (2026-12-04, 35 cases, few-shot, exact with check / without): Qwen3-1.7B 33/24 (default),
   Qwen2.5-1.5B 31/21, Qwen3.5-2B 30/28. Without check on the first 31 cases: Llama-3.2-1B 10, Gemma-3-1B 3,
   LFM2-1.2B 3, Qwen2.5-0.5B 3, Kumru-2B 2 (setup verified; it rejects almost everything with this English prompt).

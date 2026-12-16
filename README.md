@@ -118,7 +118,18 @@ Filtre tipindeki 7 istekten iki durumda da doğru olan 1'den 6'ya çıktı. Kala
 ./start.sh --batch demo/query_cases.jsonl        # 10 soru + 1 kibar komut
 ```
 
-Qwen3-1.7B (2026-12-16): `query_cases.jsonl` 11/11. Aynı ayarda `cases.jsonl` 33 → 32/35 ("yüzde 30'a düşür"de önce kapatıp sonra açıyor: prompt uzadıkça küçük model başka cevaplarda da kayıyor), `state_cases.jsonl` 24 → 23/32 (iki durumda da doğru 11/16, değişmedi). Soruları biz yazdık.
+Toggle, grup ve soru kuralları ile örnekleri prompt'a sadece istek kontrolü o özelliği o istek için sunduysa eklenir (system prompt'un sonuna, sabit kısım önbellekte kalır). Hepsi her istekte dururken küçük model düz isteklerde de kayıyordu ("yüzde 30'a düşür"de önce kapatıp sonra açtı); şimdi işaret kelimesi olmayan bir istek özelliksiz evin prompt'unu birebir görür.
+
+Qwen3-1.7B, `--ctx 4096` (2026-12-16), toggle + grup + soru açık:
+
+| | Özellikler yok | Hepsi |
+|---|---|---|
+| `cases.jsonl`: tam | 34/35 | 34/35 |
+| `state_cases.jsonl`: doğru son durum | — (16 istekte ölçülmedi) | 26/32 |
+| `state_cases.jsonl`: iki durumda da doğru | — | 12/16 |
+| `query_cases.jsonl`: tam | — | 11/11 |
+
+Soruları biz yazdık.
 
 ### Model karşılaştırması
 

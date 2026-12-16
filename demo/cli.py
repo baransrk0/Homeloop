@@ -171,7 +171,8 @@ def ask(client: Client, setup: Setup, query: str, args: argparse.Namespace, stat
     # Only the devices the check left (PDF "SLM ile köprü"); none when the grammar already fixes the reply.
     if args.state_in_prompt and state is not None and not (plan and plan.decision in ("reject", "out_of_scope")):
         state_text = setup.layout.describe(state, plan.candidates if plan and plan.candidates else None)
-    messages = build_messages(setup.registry, query, few_shot=not args.zero_shot, state=state_text)
+    messages = build_messages(setup.registry, query, few_shot=not args.zero_shot, state=state_text,
+                              offered=plan.features if plan else None)
     grammar = None if args.no_grammar else (plan.grammar if plan else setup.grammar_text)
     completion = client.chat(messages, grammar,
                              max_tokens=args.max_tokens, temperature=args.temperature, seed=args.seed)

@@ -95,3 +95,15 @@ def test_every_state_word_has_turkish():
     words = {w for ws in DOMAIN_STATES.values() for w in ws} | set(CAMERA_MODES) | set(PLAYBACK)
     words |= {str(m) for e in HOME["entities"] for m in e.get("hvac_modes", [])}
     assert words <= set(WORDS)
+
+
+def test_a_request_offered_no_feature_gets_the_plain_prompt():
+    """Feature rules and examples come only with the features the check offers: a plain request sees the
+    prompt of a home without features, word for word."""
+    from prompt import build_messages
+    plain_home = {k: v for k, v in HOME.items() if k != "features"}
+    plan = CHECKER.plan("Yatak odası ışığını yüzde 30'a düşür")
+    assert plan.features == []
+    assert build_messages(HOME, "x", offered=plan.features) == build_messages(plain_home, "x")
+    asked = build_messages(HOME, "x", offered=CHECKER.plan("Ön kapı kilitli mi?").features)
+    assert "kind\":\"query" in asked[0]["content"] and "toggle" not in asked[0]["content"]

@@ -92,6 +92,7 @@ class Plan:
     reason: str                        # one line for the user
     candidates: list[str] = field(default_factory=list)   # action entities the grammar allows
     mentions: list[Mention] = field(default_factory=list)
+    features: list[str] = field(default_factory=list)     # registry features this grammar offers (toggle, ...)
 
 
 class Checker:
@@ -253,7 +254,7 @@ class Checker:
         narrowed["features"] = offered
         return Plan(generate(narrowed, durations=hold), "narrowed",
                     f"{found} ⇒ only {shown}" + ("" if hold else " (no duration)")
-                    + "".join(f" ({f})" for f in offered), ids, mentions)
+                    + "".join(f" ({f})" for f in offered), ids, mentions, offered)
 
     def _is_sensor_word(self, m: Mention) -> bool:
         return m.category == "kind" and any(
