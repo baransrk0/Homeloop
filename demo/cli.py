@@ -34,6 +34,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import yaml  # noqa: E402
 
 from check import Checker, Plan  # noqa: E402
+from feedback import feedback  # noqa: E402
 from gbnf_testkit import Grammar, GbnfSyntaxError, matches, parse_gbnf  # noqa: E402
 from grammar_gen import generate  # noqa: E402
 from llama_server import Client, Completion, LocalServer, ServerError  # noqa: E402
@@ -261,8 +262,11 @@ def repl(client: Client, setup: Setup, args: argparse.Namespace) -> int:
         print(r.text)
         print(f"  {describe(r.output, setup.names)}")
         if state is not None and r.grammar_ok and r.output and r.output.get("kind") == "command":
-            state, line = apply_command(setup, state, r.output)
-            print(f"  state: {line}")
+            res = resolve(setup.layout, state, r.output.get("actions"))
+            state = res.new
+            print(f"  state: {state_line(setup, res)}")
+            for line in feedback(setup.layout, setup.names, res):
+                print(f"  » {line}")
         print("  " + " · ".join(stats))
 
 

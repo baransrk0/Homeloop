@@ -34,6 +34,7 @@ The demo adds a **request check** before step 1 (`demo/check.py`): it narrows th
 | `demo/prompt.py` | Prompt: rules + device list from the YAML (system), few-shot examples, query |
 | `demo/llama_server.py` | Starts llama-server / sends `/v1/chat/completions` with the `grammar` field (stdlib only) |
 | `demo/score.py` | Scores a reply against the expected output: kind, op, entity, exact |
+| `demo/feedback.py` | Turkish lines for the user from the resolver's result: applied (old → new), already as asked, conflict (asks which), refused. Shown by the interactive demo with `--state` |
 | `demo/check.py` | Request check: narrows the grammar per request from device/room/action words (pure logic) |
 | `homes/lexicon.yaml` | Words for the check: rooms, device kinds (with `is:` parents), verbs, unknown devices/rooms. TR + EN |
 | `demo/cases.jsonl` | Batch test cases: `{"query": ..., "expected": {...}}`, one per line (35) |
