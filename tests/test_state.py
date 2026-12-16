@@ -144,7 +144,7 @@ def test_every_command_the_grammar_allows_fits_the_state():
     for _ in range(2000):
         out = json.loads(sample(grammar, rng=rng))
         for a in out.get("actions", []) if out["kind"] == "command" else []:
-            action_mask(LAYOUT, a)
+            action_mask(LAYOUT, LAYOUT.empty(), a)
             seen.add(a["op"])
     assert len(seen) > 15
 
@@ -420,9 +420,9 @@ def test_cli_state_flags():
     import cli
 
     with pytest.raises(SystemExit):
-        cli.parse_args(["--batch", "demo/cases.jsonl", "--state", "x.yaml"])
-    with pytest.raises(SystemExit):
         cli.parse_args(["--state-in-prompt"])
+    assert cli.parse_args(["--batch", "demo/state_cases.jsonl", "--state-in-prompt"]).state_in_prompt
+    assert cli.parse_args(["--batch", "demo/cases.jsonl", "--state", "x.yaml"]).state
 
 
 class FakeClient:
@@ -477,3 +477,182 @@ def test_apply_command_carries_state_to_the_next_turn():
     assert line2 == "already as asked: light.bedroom" and state2 == state1
     _, line = cli.apply_command(setup, setup.state, {"kind": "command", "actions": [{"op": "light.turn_on"}]})
     assert line.startswith("refused, nothing applied")
+
+
+# ---------------------------------------------------------------- stateful batch (conditions (a) and (b))
+STATE_CASES = ROOT / "demo" / "state_cases.jsonl"
+
+
+def load_state_cases(base: int | None = None) -> list[dict]:
+    import cli
+
+    grammar = parse_gbnf((ROOT / "grammars" / "demo-home-extended.gbnf").read_text(encoding="utf-8"))
+    return cli.load_cases(STATE_CASES, grammar, LAYOUT, base)
+
+
+def test_state_cases_come_in_pairs_a_stateless_reply_cannot_both_pass():
+    """Each query appears with two states that need two different commands, and each command
+    changes the home: one pair's answer is wrong for the other state. ("Açık olan ... kapat" can
+    still be passed without the state by switching every one of them off: the rest are no-ops.)"""
+    cases = load_state_cases()
+    by_query: dict[str, list[dict]] = {}
+    for c in cases:
+        assert c["state"] is not None
+        assert state.end_state(LAYOUT, c["state"], c["expected"]) != c["state"], c["query"]   # not a no-op
+        by_query.setdefault(c["query"], []).append(c)
+    assert all(len(pair) == 2 for pair in by_query.values())
+    for a, b in by_query.values():
+        assert a["expected"] != b["expected"]
+        assert not cli_state_score(b, a["expected"]) and not cli_state_score(a, b["expected"])
+
+
+def cli_state_score(case: dict, reply: dict | None) -> bool:
+    import cli
+
+    return cli.state_score(LAYOUT, case["state"], case["expected"], reply)
+
+
+def test_state_cases_pass_the_request_check():
+    """The check must never rule out a case's right answer (as tests/test_check.py does for cases.jsonl)."""
+    from check import Checker
+    from gbnf_testkit import matches
+    from prompt import compact
+
+    checker = Checker(HOME, yaml.safe_load((ROOT / "homes" / "lexicon.yaml").read_text(encoding="utf-8")))
+    for line in STATE_CASES.read_text(encoding="utf-8").splitlines():
+        case = json.loads(line)
+        plan = checker.plan(case["query"])
+        assert matches(parse_gbnf(plan.grammar), compact(case["expected"])), (case["query"], plan.reason)
+
+
+def test_case_state_goes_on_top_of_the_base_state():
+    base = vec(SNAPSHOT)
+    first = load_state_cases(base)[0]                      # {"light.living_room": "on"}
+    assert LAYOUT.get(first["state"], "lock.front_door") == 1       # from the base snapshot
+    assert LAYOUT.get(first["state"], "light.living_room") == 1
+
+
+def test_state_score_counts_the_end_state_not_the_wording():
+    case = {"state": vec({"light.bedroom": "off"}),
+            "expected": {"kind": "command", "actions": [act("light.turn_on", "light.bedroom")]}}
+    same = {"kind": "command", "actions": [act("light.turn_on", "light.bedroom", brightness_pct=100)]}
+    dimmer = {"kind": "command", "actions": [act("light.turn_on", "light.bedroom", brightness_pct=50)]}
+    assert cli_state_score(case, case["expected"]) and cli_state_score(case, same)
+    assert not cli_state_score(case, dimmer)
+    assert not cli_state_score(case, {"kind": "clarify", "options": ["light.bedroom", "light.kitchen"]})
+    assert not cli_state_score(case, None)
+    refused = {"kind": "command", "actions": [act("light.turn_on", "light.bedroom"),
+                                              act("light.turn_off", "light.bedroom")]}
+    assert not cli_state_score(case, refused)
+
+
+def test_batch_runs_each_case_in_its_state(capsys):
+    import cli
+
+    cases = load_state_cases()[:2]          # "Salon ışığını tersine çevir": on -> off, off -> on
+    reply = '{"kind":"command","actions":[{"op":"light.turn_off","entity":"light.living_room"}]}'
+    for flags, sees_state in (([], False), (["--state-in-prompt"], True)):
+        _, setup, _ = cli_setup(state_in_prompt=False)
+        args = cli.parse_args(["--batch", str(STATE_CASES)] + flags)
+        client = FakeClient(reply)
+        cli.batch(client, setup, cases, args)
+        out = capsys.readouterr().out
+        assert "state     1/2" in out                      # right for the first state only
+        assert "light.living_room off" in out              # the failing case prints its start state
+        assert client.messages[-1]["content"].startswith("Current state:") is sees_state
+
+
+# ---------------------------------------------------------------- toggle (registry "features: [toggle]")
+TOGGLES = [  # (action, state before, the plain action it must equal)
+    (act("light.toggle", "light.hallway"), {"light.hallway": "on"}, act("light.turn_off", "light.hallway")),
+    (act("light.toggle", "light.hallway"), {"light.hallway": "off"}, act("light.turn_on", "light.hallway")),
+    (act("switch.toggle", "switch.garden_pump"), {"switch.garden_pump": "on"}, act("switch.turn_off", "switch.garden_pump")),
+    (act("switch.toggle", "switch.garden_pump"), {}, act("switch.turn_on", "switch.garden_pump")),
+    (act("cover.toggle", "cover.bedroom_blind"), {"cover.bedroom_blind": {"state": "open", "position": 30}},
+     act("cover.close_cover", "cover.bedroom_blind")),
+    (act("cover.toggle", "cover.bedroom_blind"), {}, act("cover.open_cover", "cover.bedroom_blind")),
+    (act("fan.toggle", "fan.bedroom"), {}, act("fan.turn_on", "fan.bedroom")),
+    (act("media_player.toggle", "media_player.living_room_tv"), {"media_player.living_room_tv": "playing"},
+     act("media_player.turn_off", "media_player.living_room_tv")),
+    (act("media_player.toggle", "media_player.living_room_tv"), {}, act("media_player.turn_on", "media_player.living_room_tv")),
+    (act("media_player.media_play_pause", "media_player.music_system"), {"media_player.music_system": "playing"},
+     act("media_player.media_pause", "media_player.music_system")),
+    (act("media_player.media_play_pause", "media_player.music_system"), {"media_player.music_system": "paused"},
+     act("media_player.media_play", "media_player.music_system")),
+    (act("media_player.media_play_pause", "media_player.music_system"), {}, act("media_player.media_play", "media_player.music_system")),
+    (act("climate.toggle", "climate.combi_boiler"), {"climate.combi_boiler": {"hvac_mode": "heat", "temperature": 21}},
+     act("climate.set_hvac_mode", "climate.combi_boiler", hvac_mode="off")),
+    (act("climate.toggle", "climate.combi_boiler"), {}, act("climate.set_hvac_mode", "climate.combi_boiler", hvac_mode="heat")),
+]
+
+
+@pytest.mark.parametrize("toggle, snapshot, plain", TOGGLES)
+def test_toggle_is_the_plain_action_for_that_state(toggle, snapshot, plain):
+    v = vec(snapshot)
+    assert resolve(LAYOUT, v, [toggle]).new == resolve(LAYOUT, v, [plain]).new != v
+
+
+@pytest.mark.parametrize("action", [
+    act("lock.toggle", "lock.front_door"),                       # no lock toggle
+    act("climate.toggle", "climate.living_room"),                # six modes: "on" means which one?
+    act("light.toggle", "light.hallway", brightness_pct=50),     # a toggle takes no value
+    act("media_player.media_play_pause", "media_player.music_system", x=1),
+])
+def test_toggles_the_resolver_refuses(action):
+    assert resolve(LAYOUT, vec(), [action]).refused
+
+
+def test_toggle_and_a_plain_action_conflict_only_when_they_disagree():
+    pair = [act("light.toggle", "light.hallway"), act("light.turn_off", "light.hallway")]
+    assert not resolve(LAYOUT, vec({"light.hallway": "on"}), pair).refused
+    assert resolve(LAYOUT, vec({"light.hallway": "off"}), pair).conflicts
+
+
+def test_toggle_is_in_the_grammar_only_with_the_feature():
+    from grammar_gen import generate
+    with_toggle = generate(HOME)
+    for rule in ("light-toggle", "switch-toggle", "fan-toggle", "cover-toggle", "media-player-toggle",
+                 "media-player-media-play-pause", "climate-toggle"):
+        assert f"\n{rule} ::=" in with_toggle
+    assert "lock.toggle" not in with_toggle
+    assert 'climate.toggle\\",\\"entity\\":\\"climate.living_room' not in with_toggle   # six modes
+    assert '"climate.toggle\\",\\"entity\\":\\"climate.combi_boiler' in with_toggle
+    plain = generate({k: v for k, v in HOME.items() if k != "features"})
+    assert "toggle" not in plain and "play_pause" not in plain
+    with pytest.raises(SystemExit, match="unknown feature"):
+        generate(dict(HOME, features=["toggel"]))
+
+
+def test_toggle_examples_and_prompt_follow_the_feature():
+    from gbnf_testkit import matches
+    from grammar_gen import generate
+    from prompt import TOGGLE_EXAMPLES, compact, examples, system_prompt
+    grammar = parse_gbnf(generate(HOME))
+    assert all(matches(grammar, compact(out)) for _, out in examples(HOME))
+    plain = {k: v for k, v in HOME.items() if k != "features"}
+    assert examples(plain) == examples(HOME)[:-len(TOGGLE_EXAMPLES)]
+    assert "toggle" in system_prompt(HOME) and "toggle" not in system_prompt(plain)
+
+
+@pytest.mark.parametrize("query", ["Salon ışığını tersine çevir", "Koridor ışığı açıksa kapat, kapalıysa aç",
+                                   "Yatak odası panjurunu tersine çevir", "Sulama pompasını tersine çevir",
+                                   "Kombi açıksa kapat, kapalıysa aç", "Televizyon açıksa kapat, kapalıysa aç",
+                                   "Müzik çalıyorsa duraklat, duraklatılmışsa devam ettir"])
+def test_the_request_check_keeps_the_toggle(query):
+    """The toggle cases of state_cases.jsonl: one toggle action passes the check in both states."""
+    from check import Checker
+    from gbnf_testkit import matches
+    from prompt import compact
+    checker = Checker(HOME, yaml.safe_load((ROOT / "homes" / "lexicon.yaml").read_text(encoding="utf-8")))
+    cases = [json.loads(l) for l in (ROOT / "demo" / "state_cases.jsonl").read_text(encoding="utf-8").splitlines()
+             if l.strip() and json.loads(l)["query"] == query]
+    assert len(cases) == 2
+    plan = checker.plan(query)
+    entity = cases[0]["expected"]["actions"][0]["entity"]
+    op = ("media_player.media_play_pause" if "Müzik" in query
+          else f"{domain_of(entity)}.toggle")
+    reply = {"kind": "command", "actions": [act(op, entity)]}
+    assert matches(parse_gbnf(plan.grammar), compact(reply))
+    for case in cases:
+        start = LAYOUT.from_snapshot(case["state"])
+        assert resolve(LAYOUT, start, reply["actions"]).new == resolve(LAYOUT, start, case["expected"]["actions"]).new

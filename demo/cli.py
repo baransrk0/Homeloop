@@ -7,6 +7,8 @@ Run from the repo root (needs llama.cpp's llama-server on PATH and PyYAML):
     python3 demo/cli.py --batch demo/cases.jsonl           # score the test cases
     python3 demo/cli.py --batch demo/cases.jsonl --zero-shot --out zero-shot.json
     python3 demo/cli.py --batch demo/cases.jsonl --no-check   # model + full grammar only
+    python3 demo/cli.py --batch demo/state_cases.jsonl                    # (a) model does not see the state
+    python3 demo/cli.py --batch demo/state_cases.jsonl --state-in-prompt  # (b) state in the prompt
     python3 demo/cli.py --server http://127.0.0.1:8080     # reuse a running llama-server
     python3 demo/cli.py --show-prompt                      # print the prompt and exit
 
@@ -35,9 +37,9 @@ from check import Checker, Plan  # noqa: E402
 from gbnf_testkit import Grammar, GbnfSyntaxError, matches, parse_gbnf  # noqa: E402
 from grammar_gen import generate  # noqa: E402
 from llama_server import Client, Completion, LocalServer, ServerError  # noqa: E402
-from prompt import EXAMPLES, build_messages, compact, display_name  # noqa: E402
+from prompt import build_messages, compact, display_name, examples  # noqa: E402
 from score import Score, score, summarize  # noqa: E402
-from state import Layout, Resolution, changed, resolve  # noqa: E402
+from state import Layout, Resolution, changed, end_state, resolve  # noqa: E402
 
 DEFAULT_MODEL = ROOT / "models" / "Qwen3-1.7B-Q4_K_M.gguf"
 DEFAULT_HOME = ROOT / "homes" / "demo-home-extended.yaml"
@@ -92,7 +94,7 @@ def load_setup(args: argparse.Namespace) -> Setup:
     if generate(registry) != grammar_text:
         fail(f"{rel(args.grammar)} is out of date with {rel(args.home)}. Regenerate it:\n"
              f"  python3 tools/grammar_gen.py {rel(args.home)} > {rel(args.grammar)}")
-    for query, output in EXAMPLES:
+    for query, output in examples(registry):
         if not matches(grammar, compact(output)):
             fail(f"few-shot example not allowed by the grammar: {query!r} -> {compact(output)}")
     names = {e["id"]: display_name(e) for e in registry["entities"]}
@@ -119,7 +121,9 @@ def load_setup(args: argparse.Namespace) -> Setup:
     return Setup(registry, grammar_text, grammar, names, checker, layout, vector)
 
 
-def load_cases(path: Path, grammar: Grammar) -> list[dict]:
+def load_cases(path: Path, grammar: Grammar, layout: Layout, base: int | None = None) -> list[dict]:
+    """Test cases. A case may carry "state" (a snapshot, as in homes/*.state.yaml), put on top of
+    `base` (--state); the case is then run and scored against that state."""
     if not path.is_file():
         fail(f"file not found: {path}")
     cases, problems = [], []
@@ -134,7 +138,16 @@ def load_cases(path: Path, grammar: Grammar) -> list[dict]:
             continue
         if not matches(grammar, compact(expected)):
             problems.append(f"line {n}: expected output is not allowed by the grammar: {compact(expected)}")
-        cases.append({"query": query, "expected": expected})
+        vector = base
+        if "state" in case:
+            try:
+                vector = layout.from_snapshot(case["state"], base)
+            except ValueError as e:
+                problems.append(f"line {n}: state: {e}")
+                continue
+        if vector is not None and end_state(layout, vector, expected) is None:
+            problems.append(f"line {n}: the resolver refuses the expected command in this state")
+        cases.append({"query": query, "expected": expected, "state": vector, "snapshot": case.get("state")})
     if problems:
         fail(f"bad test cases in {rel(path)}:\n  " + "\n  ".join(problems))
     if not cases:
@@ -276,36 +289,66 @@ def state_line(setup: Setup, res: Resolution) -> str:
     return " · ".join(parts) or "no change"
 
 
+def state_score(layout: Layout, start: int, expected: dict, got: dict | None) -> bool:
+    """The reply leaves the home as the expected command does. Counts a different but equivalent
+    command (turn_on with brightness 100 on a light already at 100 %) and a skipped no-op as right."""
+    want = end_state(layout, start, expected)
+    return want is not None and end_state(layout, start, got) == want
+
+
+def case_devices(case: dict, got: dict | None) -> list[str]:
+    """The devices named in the expected and the got actions, to print their starting state."""
+    ids = []
+    for output in (case["expected"], got or {}):
+        actions = output.get("actions")
+        if isinstance(actions, list):
+            ids += [a.get("entity") for a in actions if isinstance(a, dict)]
+    return list(dict.fromkeys(i for i in ids if isinstance(i, str)))
+
+
 def batch(client: Client, setup: Setup, cases: list[dict], args: argparse.Namespace) -> int:
     records, scores = [], []
     width = len(str(len(cases)))
     for i, case in enumerate(cases, 1):
-        r = ask(client, setup, case["query"], args)
+        start = case["state"]
+        r = ask(client, setup, case["query"], args, start)
         s = score(case["expected"], r.output)
+        if start is not None and case["expected"]["kind"] == "command":
+            s.state = state_score(setup.layout, start, case["expected"], r.output)
         scores.append(s)
         mark = "OK  " if s.exact else "FAIL"
         print(f"{i:>{width}} {mark} {case['query']}  ({r.completion.seconds:.2f} s)")
         if not s.exact:
             pad = " " * (width + 6)
+            if start is not None:
+                print(f"{pad}state    {'; '.join(setup.layout.describe(start, case_devices(case, r.output)))}")
             print(f"{pad}expected {compact(case['expected'])}")
             print(f"{pad}got      {r.text}")
             print(f"{pad}         {describe(r.output, setup.names)}")
+            if s.state:
+                print(f"{pad}         same end state as expected (counted under state)")
             if r.plan:
                 print(f"{pad}check    {r.plan.reason}")
-        records.append({"query": case["query"], "expected": case["expected"], "got": r.text,
-                        "grammar_ok": r.grammar_ok, "score": asdict(s), "completion": asdict(r.completion),
+        records.append({"query": case["query"], "state": case["snapshot"], "expected": case["expected"],
+                        "got": r.text, "grammar_ok": r.grammar_ok, "score": asdict(s),
+                        "completion": asdict(r.completion),
                         "check": ({"decision": r.plan.decision, "reason": r.plan.reason,
                                    "candidates": r.plan.candidates} if r.plan else None)})
 
     totals = summarize(scores)
     print()
     for metric, (passed, n) in totals.items():
+        if metric == "state" and not n:
+            continue
         pct = f"{100 * passed / n:5.1f}%" if n else "  n/a"
         print(f"  {metric:<7}{passed:>4}/{n:<4}{pct}")
     seconds = [rec["completion"]["seconds"] for rec in records]
     print(f"  avg {sum(seconds) / len(seconds):.2f} s/query, first {seconds[0]:.2f} s "
           f"(the first one also processes the system prompt)")
     print("  kind: right output type · op: right services · entity: right devices · exact: whole JSON")
+    if totals["state"][1]:
+        print("  state: the reply leaves the home as the expected command does (commands with a state; "
+              f"model {'saw' if args.state_in_prompt else 'did not see'} the state)")
 
     if args.out:
         report = {
@@ -313,6 +356,8 @@ def batch(client: Client, setup: Setup, cases: list[dict], args: argparse.Namesp
             "settings": {"model": str(args.model_path), "server": args.server, "home": rel(args.home),
                          "grammar": None if args.no_grammar else rel(args.grammar),
                          "few_shot": not args.zero_shot, "request_check": setup.checker is not None,
+                         "state": rel(args.state) if args.state else None,
+                         "state_in_prompt": args.state_in_prompt,
                          "temperature": args.temperature,
                          "seed": args.seed, "max_tokens": args.max_tokens, "cases": rel(args.batch)},
             "totals": {m: {"passed": p, "of": n} for m, (p, n) in totals.items()},
@@ -338,12 +383,14 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         "checked against the home grammar)")
     p.add_argument("--show-prompt", action="store_true", help="print the chat messages and exit")
     p.add_argument("--state", type=Path, metavar="SNAPSHOT.yaml",
-                   help="interactive only: start from this home state, check each command against it "
-                        "(skip what is already as asked, refuse conflicts) and keep the new state "
-                        "(e.g. homes/demo-home-extended.state.yaml)")
+                   help="start from this home state, check each command against it (skip what is "
+                        "already as asked, refuse conflicts) and keep the new state "
+                        "(e.g. homes/demo-home-extended.state.yaml). With --batch: every case starts "
+                        "from it, under the case's own \"state\"")
     p.add_argument("--state-in-prompt", action="store_true",
-                   help="with --state: also give the model the decoded state of the devices the request "
-                        "check left (evaluation condition (b); off by default)")
+                   help="also give the model the decoded state of the devices the request check left "
+                        "(evaluation condition (b); off by default). Needs --state, or --batch cases "
+                        "with a \"state\"")
     p.add_argument("--show-state", action="store_true",
                    help="print the state vector's byte layout, bytes and decoded text, then exit")
     p.add_argument("--model", type=Path, help="GGUF model (default: $HOMELOOP_MODEL or models/...)")
@@ -359,10 +406,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     args = p.parse_args(argv)
     if args.out and not args.batch:
         p.error("--out needs --batch")
-    if args.state and args.batch:
-        p.error("--state is for the interactive demo; --batch stays stateless (condition (a))")
-    if args.state_in_prompt and not args.state:
-        p.error("--state-in-prompt needs --state")
+    if args.state_in_prompt and not (args.state or args.batch):
+        p.error("--state-in-prompt needs --state or --batch (cases with a \"state\")")
     args.no_check = args.no_check or args.no_grammar
     return args
 
@@ -374,11 +419,11 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(setup.layout.report(setup.layout.empty() if setup.state is None else setup.state)))
         return 0
     if args.show_prompt:
-        state_text = setup.layout.describe(setup.state) if args.state_in_prompt else None
+        state_text = setup.layout.describe(setup.state) if args.state_in_prompt and setup.state is not None else None
         for m in build_messages(setup.registry, "<query>", few_shot=not args.zero_shot, state=state_text):
             print(f"--- {m['role']}\n{m['content']}")
         return 0
-    cases = load_cases(args.batch, setup.grammar) if args.batch else None
+    cases = load_cases(args.batch, setup.grammar, setup.layout, setup.state) if args.batch else None
     args.model_path = None if args.server else resolve_model(args.model)
 
     def run(client: Client) -> int:

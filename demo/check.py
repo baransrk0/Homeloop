@@ -11,7 +11,8 @@ action words in the request (homes/lexicon.yaml) and builds a grammar for this r
 - one device word that fits exactly two devices, no room      -> only clarify between them
 - otherwise                                                  -> only the devices that fit; sensors
   stay (automation triggers), clarify and reject stay; a trigger may hold "for" a time only when
-  the request names a duration ("5 dakika")
+  the request names a duration ("5 dakika"), and toggle (registry feature) only when it leaves the
+  direction to the state
 
 Pure logic, no I/O beyond reading the lexicon. The model still writes the output; when only one
 output is left, the grammar forces it. The decision rules here are policy: change them here, not
@@ -32,6 +33,11 @@ _QUANTIFIERS = ("tum", "butun", "hepsi", "all", "every", "both", "ikisi")
 _PERCENT_BEFORE, _PERCENT_AFTER, _DEGREE_AFTER = ("yuzde",), ("percent",), ("derece", "degree")
 # A duration is a number followed by a unit. "saat" counts only after a number: "saat 9'da" is a clock time.
 _DURATION_UNITS = ("dakika", "saniye", "minute", "second", "hour")
+# A toggle leaves the direction to the state: a reversing word, or both directions as two "-sa/-se" branches
+# ("açıksa kapat, kapalıysa aç"). Without one, toggle is not offered: Qwen3-1.7B wrote switch.toggle for
+# "Sulama pompasını aç" when it was (2026-12-16), which turns an already running pump off.
+_TOGGLE_WORDS = ("tersi", "degistir", "toggle")
+_CONDITIONAL = re.compile(r"\w{2,}(?:sa|se)")
 _COUNT_WORDS = ("bir", "iki", "uc", "dort", "bes", "alti", "yedi", "sekiz", "dokuz", "on", "yarim", "birkac")
 
 
@@ -227,8 +233,13 @@ class Checker:
         shown = ", ".join(ids[:4]) + (f", … ({len(ids)} in all)" if len(ids) > 4 else "")
         found = " · ".join(f"{m.text}→{m.word.target}" for m in mentions)
         hold = names_duration(query)
+        toggle = names_toggle(query)
+        if not toggle:
+            narrowed["features"] = [f for f in self.registry.get("features") or [] if f != "toggle"]
         return Plan(generate(narrowed, durations=hold), "narrowed",
-                    f"{found} ⇒ only {shown}" + ("" if hold else " (no duration)"), ids, mentions)
+                    f"{found} ⇒ only {shown}" + ("" if hold else " (no duration)")
+                    + (" (toggle)" if toggle and "toggle" in (self.registry.get("features") or []) else ""),
+                    ids, mentions)
 
     def _is_sensor_word(self, m: Mention) -> bool:
         return m.category == "kind" and any(
@@ -294,3 +305,11 @@ def names_duration(query: str) -> bool:
         if tok.startswith("saat") and (_leading_int(before) is not None or before in _COUNT_WORDS):
             return True
     return False
+
+
+def names_toggle(query: str) -> bool:
+    """True for "tersine çevir", "durumunu değiştir", "açıksa kapat, kapalıysa aç"; false for "aç", "kapat"."""
+    tokens = [fold(t) for t in tokenize(query)]
+    if any(t.startswith(_TOGGLE_WORDS) for t in tokens):
+        return True
+    return sum(bool(_CONDITIONAL.fullmatch(t)) for t in tokens) >= 2

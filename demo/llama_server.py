@@ -148,8 +148,11 @@ class Client:
         seconds = time.perf_counter() - start
         choice = reply["choices"][0]
         usage = reply.get("usage", {})
+        message = choice["message"]
+        # Some GGUFs (e.g. Ollama's qwen3:4b) have a template that makes llama-server file the whole
+        # reply under reasoning_content even with enable_thinking off; the grammar's JSON is still the reply.
         return Completion(
-            text=(choice["message"].get("content") or "").strip(),
+            text=(message.get("content") or message.get("reasoning_content") or "").strip(),
             finish_reason=choice.get("finish_reason", ""),
             seconds=seconds,
             prompt_tokens=usage.get("prompt_tokens", 0),

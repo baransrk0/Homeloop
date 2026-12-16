@@ -8,6 +8,7 @@ climate (like demo-home.yaml) the output matches generator v1 rule for rule.
 v2 adds: fan, cover, valve, siren, camera, media_player, select (actions);
 binary_sensor (state triggers/conditions); sensor (numeric_state
 triggers/conditions); per-entity climate ranges; light colour modes.
+Optional "features:" in the registry: toggle (services whose direction the state decides).
 
 Usage (Python 3.10+, needs PyYAML):
     python3 tools/grammar_gen.py homes/demo-home-extended.yaml > grammars/demo-home-extended.gbnf
@@ -44,6 +45,15 @@ SIMPLE_SERVICES = {
     "camera": ["turn_on", "turn_off"],
     "media_player": ["turn_on", "turn_off", "media_play", "media_pause"],
 }
+
+# Optional parts of the grammar a registry turns on with a top-level "features:" list.
+FEATURES = ("toggle",)
+# "toggle" (2026-12-16): services that leave the direction to the device's state ("tersine çevir",
+# "açıksa kapat, kapalıysa aç"). The model does not see the state; the resolver (demo/state.py) reads
+# it and picks turn_on/turn_off, open/close, play/pause. Home Assistant has these services too. No lock
+# toggle (unsafe, and Home Assistant has none); climate only with exactly two modes, one of them "off".
+TOGGLE_SERVICES = {"light": ["toggle"], "switch": ["toggle"], "climate": ["toggle"], "fan": ["toggle"],
+                   "cover": ["toggle"], "media_player": ["toggle", "media_play_pause"]}
 
 # Values an entity of each domain can report (Home Assistant states).
 DOMAIN_STATES = {
@@ -103,6 +113,24 @@ def op_prefix(op: str, entity_lit: str) -> str:
 def op_fixed(op: str, entity_id: str) -> str:
     # v1 writes a fixed entity inside the opening literal.
     return lit('{"op":"' + op + '","entity":"' + entity_id + '"')
+
+
+def features(registry: dict) -> set[str]:
+    """The registry's "features:" list. An unknown name fails, so a typo does not silently drop a part."""
+    names = registry.get("features") or []
+    unknown = [f for f in names if f not in FEATURES]
+    if unknown:
+        raise SystemExit(f"unknown feature(s) {unknown} in the registry (known: {list(FEATURES)})")
+    return set(names)
+
+
+def toggle_services(entity: dict) -> list[str]:
+    """The toggle services this entity gets when the registry has "features: [toggle]"."""
+    dom = domain_of(entity["id"])
+    if dom == "climate":
+        modes = [str(m) for m in entity.get("hvac_modes", [])]
+        return TOGGLE_SERVICES[dom] if len(modes) == 2 and "off" in modes else []
+    return TOGGLE_SERVICES.get(dom, [])
 
 
 # ---------------------------------------------------------------- generator
@@ -238,6 +266,18 @@ def generate(registry: dict, durations: bool = True) -> str:
             op_fixed("select.select_option", e["id"]) + " " + lit(',"params":{"option":')
             + f" select-{rname(object_id(e['id']))}-option " + lit("}") + " " + lit("}") for e in selects))
         actions.append("select-select-option")
+
+    # ---- toggle (registry feature): the resolver picks the direction from the state
+    if "toggle" in features(registry):
+        for dom, services in TOGGLE_SERVICES.items():
+            ents = [e for e in by_domain[dom] if toggle_services(e)]
+            for svc in services if ents else []:
+                name = f"{rname(dom)}-{rname(svc)}"
+                if len(ents) == len(by_domain[dom]):
+                    rule(name, op_prefix(f"{dom}.{svc}", entity_rule(dom)) + " " + lit("}"))
+                else:
+                    rule(name, alts(op_fixed(f"{dom}.{svc}", e["id"]) + " " + lit("}") for e in ents))
+                actions.append(name)
 
     # ---- command
     rule("action", alts(actions))

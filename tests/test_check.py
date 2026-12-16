@@ -113,3 +113,21 @@ HOLD = '{"kind":"automation","triggers":[{"type":"state","entity":"binary_sensor
 def test_for_only_when_the_request_names_a_duration(query: str, allows_for: bool) -> None:
     plan = CHECKER.plan(query)
     assert matches(parse_gbnf(plan.grammar), HOLD) is allows_for, plan.reason
+
+
+@pytest.mark.parametrize("query, toggle", [
+    ("Salon ışığını tersine çevir", True),
+    ("Yatak odası vantilatörünün durumunu değiştir", True),
+    ("Koridor ışığı açıksa kapat, kapalıysa aç", True),
+    ("Pompa çalışıyorsa durdur, çalışmıyorsa başlat", True),
+    ("Sulama pompasını aç", False),
+    ("Çamaşır makinesini çalıştır", False),
+    ("Yatak odasındaki ısıtıcıyı kapat", False),
+    ("Hareket olursa koridor ışığını aç", False),        # one -sa: an automation, not two branches
+])
+def test_toggle_is_offered_only_when_the_request_leaves_the_direction_open(query, toggle):
+    from check import names_toggle
+    assert names_toggle(query) is toggle
+    plan = CHECKER.plan(query)
+    assert plan.decision == "narrowed"
+    assert ('.toggle' in plan.grammar) is toggle

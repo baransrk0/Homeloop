@@ -5,7 +5,7 @@ import json
 from collections import Counter
 from dataclasses import dataclass
 
-METRICS = ("kind", "op", "entity", "exact")
+METRICS = ("kind", "op", "entity", "exact", "state")
 
 
 @dataclass
@@ -14,6 +14,7 @@ class Score:
     op: bool | None       # None when the expected output has no actions (clarify, reject)
     entity: bool | None   # None for reject: no device involved
     exact: bool
+    state: bool | None = None   # same end state as the expected command (cli.py sets it; cases with a state)
 
 
 def _actions(output: dict) -> list[dict]:

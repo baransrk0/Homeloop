@@ -27,6 +27,9 @@
 # and keys need generator support before they show up in a grammar.
 
 home: demo-home-extended
+# toggle: light/switch/fan/cover/media_player toggle, media_play_pause, and climate.toggle for
+# two-mode climates; the resolver picks the direction from the state (tools/grammar_gen.py FEATURES).
+features: [toggle]
 entities:
 
   # == Living room (salon) ====================================================

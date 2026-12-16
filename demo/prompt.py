@@ -1,14 +1,15 @@
 """Chat messages for the demo: rules + device list (system), few-shot examples, then the query.
 
 The model never sees the GBNF. It learns the home from this prompt; llama-server applies the
-grammar while decoding (CLAUDE.md, "Design decisions"). Device state is added only with
---state-in-prompt (evaluation condition (b)); by default the model never sees it.
+grammar while decoding (CLAUDE.md, "Design decisions"). The model does not get the device state: the
+resolver (demo/state.py) checks its output against the state. --state-in-prompt adds the state only for
+comparison (evaluation condition (b)).
 """
 from __future__ import annotations
 
 import json
 
-from grammar_gen import DOMAIN_STATES, SIMPLE_SERVICES, domain_of
+from grammar_gen import DOMAIN_STATES, SIMPLE_SERVICES, domain_of, features
 
 READ_ONLY = ("sensor", "binary_sensor")
 
@@ -60,6 +61,15 @@ Turkish cues:
 - "hareket" means that room's motion sensor; "geçerse" = above, "altına düşerse" = below.
 """
 
+# Added to RULES for a registry with "features: [toggle]".
+TOGGLE_RULES = """\
+- Toggle: when the request asks for the opposite of what a device is doing now, or names both directions
+  for one device (one branch for each state), write one action with toggle (media_play_pause when the two
+  directions are play and pause). toggle exists for lights, switches, fans, covers, media players and climates
+  with two modes; not for locks. You do not know the state; the home applies the right direction.
+  Such a two-branch "-sa/-se" request is a command, not an automation condition.
+"""
+
 # Teach the output shapes. Keep these off the devices and phrasings in demo/cases.jsonl,
 # or the batch score measures copying instead of discrimination.
 EXAMPLES: list[tuple[str, dict]] = [
@@ -102,6 +112,19 @@ EXAMPLES: list[tuple[str, dict]] = [
 ]
 
 
+# For a registry with "features: [toggle]"; same rule as EXAMPLES about demo/cases.jsonl and
+# demo/state_cases.jsonl.
+TOGGLE_EXAMPLES: list[tuple[str, dict]] = [
+    ("Balkon ışığı yanıyorsa söndür, yanmıyorsa yak",
+     {"kind": "command", "actions": [{"op": "light.toggle", "entity": "light.balcony"}]}),
+]
+
+
+def examples(registry: dict) -> list[tuple[str, dict]]:
+    """The few-shot examples for this home: the toggle ones only where the grammar has toggle."""
+    return EXAMPLES + (TOGGLE_EXAMPLES if "toggle" in features(registry) else [])
+
+
 def compact(obj: object) -> str:
     """The form the grammar emits: no spaces, keys in the given order."""
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
@@ -112,7 +135,9 @@ def display_name(entity: dict) -> str:
 
 
 def capabilities(entity: dict) -> str:
-    """What the grammar lets the model do with this entity, in words."""
+    """What the grammar lets the model do with this entity, in words. Toggle services are left out: TOGGLE_RULES
+    names them once, and the request check offers them only when the request leaves the direction open
+    (on every device line they made Qwen3-1.7B drift on plain requests, 2026-12-16)."""
     dom = domain_of(entity["id"])
     if dom == "light":
         modes = entity.get("color_modes") or []
@@ -145,13 +170,15 @@ def capabilities(entity: dict) -> str:
 
 
 def system_prompt(registry: dict) -> str:
+    toggle = "toggle" in features(registry)
+
     def line(e: dict) -> str:
         return f'- {e["id"]} "{display_name(e)}": {capabilities(e)}'
 
     entities = registry["entities"]
     devices = [line(e) for e in entities if domain_of(e["id"]) not in READ_ONLY]
     sensors = [line(e) for e in entities if domain_of(e["id"]) in READ_ONLY]
-    return (RULES + state_values(entities)
+    return (RULES + (TOGGLE_RULES if toggle else "") + state_values(entities)
             + "\nDevices you can control (id \"Turkish name\": services):\n" + "\n".join(devices)
             + "\n\nSensors (read-only, only for automation triggers and conditions):\n" + "\n".join(sensors) + "\n")
 
@@ -182,7 +209,7 @@ def build_messages(registry: dict, query: str, few_shot: bool = True,
     """
     messages = [{"role": "system", "content": system_prompt(registry)}]
     if few_shot:
-        for example_query, output in EXAMPLES:
+        for example_query, output in examples(registry):
             messages.append({"role": "user", "content": example_query})
             messages.append({"role": "assistant", "content": compact(output)})
     if state:
